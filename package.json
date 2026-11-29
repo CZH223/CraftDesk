@@ -1,7 +1,7 @@
 {
   "name": "craftdesk",
   "productName": "CraftDesk",
-  "version": "1.2.29-preview3",
+  "version": "1.0.0",
   "description": "Minecraft 多服务器管理器（Windows 桌面端）",
   "main": "./out/main/index.js",
   "author": "CraftDesk",
@@ -36,9 +36,16 @@
     "app:stop": "node scripts/run-app.mjs --stop",
     "test": "node scripts/test-all.mjs",
     "test:all": "node scripts/test-all.mjs --all",
-    "dist:dir": "node scripts/patch-builder.cjs && electron-vite build && electron-builder --win --dir --x64"
+    "dist:dir": "node scripts/patch-builder.cjs && electron-vite build && electron-builder --win --dir --x64",
+    "build:tauri-web": "vite build --config vite.tauri.config.ts",
+    "dev:tauri-web": "vite --config vite.tauri.config.ts",
+    "tauri": "tauri",
+    "tauri:build": "tauri build --no-bundle",
+    "tauri:dist": "tauri build --no-bundle"
   },
   "devDependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/cli": "^2.0.0",
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.17",
     "@types/react-dom": "^18.3.5",

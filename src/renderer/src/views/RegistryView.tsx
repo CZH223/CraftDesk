@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { RemoteIcon } from '../components/RemoteIcon'
+import { TaskProgress } from '../components/TaskProgress'
 import { Modal } from '../components/ui'
+import { useDownloadTask } from '../useDownloadTask'
 import { useStore, type RegistryPreset } from '../store'
 import { formatBytes } from '../utils'
 import { isProxyKind } from '../../../shared/types'
 import type {
+  DownloadProgress,
   InstallTarget,
   McdrPlugin,
   McdrRelease,
@@ -19,6 +22,53 @@ import type {
   ServerLayoutInfo,
   ServerView
 } from '../../../shared/types'
+
+/** 模组 / 插件 / MCDR 插件共用的下载进度页 */
+function InstallProgressPanel({
+  task,
+  title,
+  subtitle,
+  fileName,
+  detail,
+  compact = false,
+  withAction = false
+}: {
+  task: DownloadProgress | null
+  title: string
+  subtitle: string
+  fileName?: string
+  detail: string
+  compact?: boolean
+  withAction?: boolean
+}): JSX.Element {
+  return (
+    <TaskProgress
+      compact={compact}
+      percent={task?.percent ?? 0}
+      received={task?.received}
+      title={
+        <>
+          正在下载 <em>{title}</em>
+        </>
+      }
+      subtitle={subtitle}
+      steps={['准备下载', '下载文件', '写入目录', '完成']}
+      step={task?.stage === 'download' ? 1 : 0}
+      metaLeft={fileName}
+      metaRight={task?.message || '正在连接下载源…'}
+      file={{ name: fileName ?? title, detail, tag: '下载中' }}
+      note="下载完成后会自动写入服务器目录"
+      action={
+        withAction ? (
+          <button className="btn primary" disabled>
+            <Icon name="download" size={14} />
+            正在下载…
+          </button>
+        ) : undefined
+      }
+    />
+  )
+}
 
 /** 服务器类型 → Modrinth / CurseForge 的加载器标识 */
 function loaderForKind(kind: string): string {
@@ -80,13 +130,64 @@ const SOURCES: SourceMeta[] = [
   }
 ]
 
+const PLUGIN_FIRST = new Set([
+  'paper',
+  'purpur',
+  'spigot',
+  'bukkit',
+  'folia',
+  'velocity',
+  'waterfall',
+  'bungeecord'
+])
+
+/** 默认先看模组还是插件：Paper / 代理端默认插件，Fabric / Forge 默认模组 */
+function defaultProjectKind(
+  serverKind: string,
+  meta: SourceMeta
+): 'mod' | 'plugin' {
+  if (meta.kinds.length === 1) return meta.kinds[0]
+  return PLUGIN_FIRST.has(serverKind) ? 'plugin' : 'mod'
+}
+
+const PLUGIN_LOADERS = new Set([
+  'bukkit',
+  'spigot',
+  'paper',
+  'purpur',
+  'folia',
+  'velocity',
+  'bungeecord',
+  'waterfall'
+])
+const MOD_LOADERS = new Set(['fabric', 'forge', 'neoforge', 'quilt', 'liteloader', 'rift'])
+
+/**
+ * 下载文件的落盘目录以版本自己的 loader 为准。
+ * Modrinth 的 project_type 对混合项目并不可靠（Chunky 的 project_type 是 mod，
+ * 但可选版本里明确有 paper / bukkit），只看项目类型仍会把它塞进 mods/。
+ */
+function targetForVersion(
+  serverKind: string,
+  fallback: InstallTarget,
+  loaders: string[]
+): InstallTarget {
+  if (fallback === 'mcdr') return fallback
+  const lower = loaders.map((l) => l.toLowerCase())
+  const pluginServer = PLUGIN_FIRST.has(serverKind) || isProxyKind(serverKind)
+  if (pluginServer) {
+    return lower.some((l) => PLUGIN_LOADERS.has(l)) ? 'plugin' : fallback
+  }
+  return lower.some((l) => MOD_LOADERS.has(l)) ? 'mod' : fallback
+}
+
 /** 这个服务器能不能装这种扩展 */
 function targetFor(kind: string, source: RegistrySource, projectKind: 'mod' | 'plugin'): InstallTarget | null {
   if (source === 'mcdr') return 'mcdr'
-  const isProxy = isProxyKind(kind)
-  if (projectKind === 'plugin') return 'plugin'
   if (kind === 'vanilla' || kind === 'unknown') return null
-  return isProxy ? null : 'mod'
+  const pluginServer = PLUGIN_FIRST.has(kind) || isProxyKind(kind)
+  if (projectKind === 'plugin') return pluginServer ? 'plugin' : null
+  return pluginServer ? null : 'mod'
 }
 
 export function RegistryView({ server }: { server: ServerView }): JSX.Element {
@@ -183,7 +284,7 @@ function BrowserTab({
   // 代理端：版本号是代理自己的（Velocity 3.4.0 / BungeeCord 构建号），
   // 拿去当游戏版本过滤只会一个插件都搜不到
   const isProxy = isProxyKind(server.kind)
-  const [projectKind, setProjectKind] = useState<'mod' | 'plugin'>(meta.kinds[0])
+  const [projectKind, setProjectKind] = useState<'mod' | 'plugin'>(() => defaultProjectKind(server.kind, meta))
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<RegistryHit[]>([])
   const [total, setTotal] = useState(0)
@@ -198,7 +299,7 @@ function BrowserTab({
 
   // 换源或换类型时重置
   useEffect(() => {
-    setProjectKind(meta.kinds[0])
+    setProjectKind(defaultProjectKind(server.kind, meta))
     setHits([])
     setError('')
   }, [source, meta])
@@ -249,6 +350,10 @@ function BrowserTab({
   }, [search])
 
   const target = targetFor(server.kind, source, projectKind)
+  // 安装时以搜索结果自己的 project_type 为准：Modrinth 的插件不能因为当前停在「模组」页就进 mods/
+  const pickerTarget = picker
+    ? targetFor(server.kind, source, picker.projectType ?? projectKind)
+    : null
   const destDir = source === 'hangar' || source === 'spigot' ? layout?.mcPluginsDir : target === 'mod' ? layout?.modsDir : layout?.mcPluginsDir
   const multipleKinds = meta.kinds.length > 1
 
@@ -329,9 +434,17 @@ function BrowserTab({
         </div>
       )}
 
-      {destDir && target && (
+      {(source === 'modrinth' || source === 'mcmod' || (destDir && target)) && (
         <div className="hint" style={{ padding: '0 16px 8px' }}>
-          将安装到 <code>{destDir}/</code>
+          {source === 'modrinth' || source === 'mcmod' ? (
+            <>
+              安装时会按所选版本的 loader 自动选择 <code>mods/</code> 或 <code>plugins/</code>
+            </>
+          ) : (
+            <>
+              将安装到 <code>{destDir}/</code>
+            </>
+          )}
           {server.runtime.status !== 'stopped' && ' · 服务器正在运行，装完需要重启才生效'}
         </div>
       )}
@@ -420,12 +533,12 @@ function BrowserTab({
         )}
       </div>
 
-      {picker && target && (
+      {picker && pickerTarget && (
         <VersionPicker
           server={server}
           source={source}
           hit={picker}
-          target={target}
+          target={pickerTarget}
           onClose={() => setPicker(null)}
         />
       )}
@@ -455,6 +568,7 @@ function VersionPicker({
   const [error, setError] = useState('')
   const [selected, setSelected] = useState('')
   const [installing, setInstalling] = useState(false)
+  const task = useDownloadTask(installing, 'install-')
   const [relations, setRelations] = useState<McmodRelations | null>(null)
   const [relLoading, setRelLoading] = useState(true)
   const [relError, setRelError] = useState('')
@@ -510,6 +624,8 @@ function VersionPicker({
   }, [source, hit.id, isProxy, server.mcVersion, server.kind])
 
   const v = versions.find((x) => x.id === selected)
+  // 版本自己的 loader 才是文件实际类型；目录 / 文案 / 请求都用它
+  const versionTarget = v ? targetForVersion(server.kind, target, v.loaders) : target
   const relGroups = relations
     ? (
         [
@@ -532,7 +648,7 @@ function VersionPicker({
     setInstalling(true)
     const res = await window.api.registry.install({
       serverId: server.id,
-      target,
+      target: versionTarget,
       url: v.fileUrl,
       fileName: v.fileName,
       label: hit.name,
@@ -551,6 +667,25 @@ function VersionPicker({
     release: '正式版',
     beta: 'Beta',
     alpha: 'Alpha'
+  }
+
+  if (installing) {
+    const targetLabel =
+      versionTarget === 'plugin' ? '插件' : versionTarget === 'mcdr' ? 'MCDR 插件' : '模组'
+    return (
+      <Modal title={`正在安装 ${hit.name}`} onClose={onClose}>
+        <InstallProgressPanel
+          task={task}
+          title={hit.name}
+          subtitle={`${server.name} · ${server.mcVersion || '版本未知'} · ${targetLabel}目录`}
+          fileName={v?.fileName}
+          detail={`${server.name} 的 ${targetLabel}目录${
+            v?.fileSize ? ` · ${formatBytes(v.fileSize)}` : ''
+          }`}
+          withAction
+        />
+      </Modal>
+    )
   }
 
   return (
@@ -754,6 +889,7 @@ function McmodTab({
   const [loading, setLoading] = useState(false)
   const [onlyCurrent, setOnlyCurrent] = useState(true)
   const [installing, setInstalling] = useState<string | null>(null)
+  const task = useDownloadTask(installing !== null, 'install-')
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -827,11 +963,30 @@ function McmodTab({
     })
     setInstalling(null)
     if (res.ok) {
-      const dest = target === 'mod' ? layout?.modsDir : layout?.mcPluginsDir
-      toast(`${file.fileName} 已下载到 ${dest || '服务器目录'}`, 'success')
+      toast(`${file.fileName} 已下载到 ${res.data!.dir}/`, 'success')
     } else {
       toast(res.error ?? '下载失败', 'error')
     }
+  }
+
+  if (installing) {
+    const installingFile =
+      list?.files.find((f) => f.id === installing) ?? files.find((f) => f.id === installing)
+    const targetLabel = target === 'plugin' ? '插件' : '模组'
+    return (
+      <div className="panel-scroll" style={{ padding: '18px 20px 28px' }}>
+        <InstallProgressPanel
+          compact
+          task={task}
+          title={installingFile?.fileName ?? '扩展文件'}
+          subtitle={`${server.name} · MC百科 · ${targetLabel}目录`}
+          fileName={installingFile?.fileName}
+          detail={`${server.name} 的 ${targetLabel}目录${
+            installingFile?.size ? ` · ${formatBytes(installingFile.size)}` : ''
+          }`}
+        />
+      </div>
+    )
   }
 
   if (selected) {
@@ -1138,6 +1293,7 @@ function McdrPicker({
   const [loading, setLoading] = useState(plugin.releases.length === 0)
   const [selected, setSelected] = useState(plugin.releases[0]?.url ?? '')
   const [installing, setInstalling] = useState(false)
+  const task = useDownloadTask(installing, 'install-')
   const [fallbackError, setFallbackError] = useState('')
 
   useEffect(() => {
@@ -1173,6 +1329,21 @@ function McdrPicker({
     } else {
       toast(res.error ?? '安装失败', 'error')
     }
+  }
+
+  if (installing) {
+    return (
+      <Modal title={`正在安装 ${plugin.name}`} onClose={onClose}>
+        <InstallProgressPanel
+          task={task}
+          title={plugin.name}
+          subtitle={`${server.name} · MCDReforged 插件`}
+          fileName={rel?.fileName}
+          detail={`${server.name} 的 MCDR 插件目录`}
+          withAction
+        />
+      </Modal>
+    )
   }
 
   return (

@@ -10,7 +10,7 @@ import {
 } from '../utils'
 import { ServerAvatar } from '../components/ServerAvatar'
 import { NetworkDialog } from '../components/NetworkDialog'
-import { isProxyKind, type ServerStatus, type ServerView } from '../../../shared/types'
+import { isProxyKind, type ServerView } from '../../../shared/types'
 import { networkCounts } from '../../../shared/network'
 
 /**
@@ -36,6 +36,7 @@ export function DashboardView({
   const activeId = useStore((s) => s.activeId)
   const toast = useStore((s) => s.toast)
   const refresh = useStore((s) => s.refresh)
+  const settings = useStore((s) => s.settings)
   const [info, setInfo] = useState<{ cpus: number; totalMem: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [networkFor, setNetworkFor] = useState<ServerView | null>(null)
@@ -60,6 +61,8 @@ export function DashboardView({
    */
   const proxies = servers.filter((s) => isProxyKind(s.kind))
   const listable = servers.filter((s) => !isProxyKind(s.kind))
+  /** 详情卡展示当前选中的服务器，没选中就展示第一台 */
+  const focus = listable.find((s) => s.id === activeId) ?? listable[0] ?? null
 
   const running = servers.filter((s) => s.runtime.status !== 'stopped' && s.runtime.status !== 'crashed')
   const crashed = servers.filter((s) => s.runtime.status === 'crashed')
@@ -119,52 +122,96 @@ export function DashboardView({
     void refresh()
   }
 
+  const focusRunning =
+    focus != null &&
+    focus.runtime.status !== 'stopped' &&
+    focus.runtime.status !== 'crashed'
+  const startFocus = async (): Promise<void> => {
+    if (!focus) return
+    if (focusRunning) {
+      onOpenServer(focus.id, 'console')
+      return
+    }
+    setBusy(true)
+    const res = await window.api.server.start(focus.id)
+    setBusy(false)
+    if (!res.ok) toast(res.error ?? '启动失败', 'error')
+    else toast(`正在启动 ${focus.name}`, 'success')
+    void refresh()
+  }
+
   return (
     <div className="dash">
-      <section className="quick-box">
-        <h3>快捷操作</h3>
-        <div className="quick-row">
-          <button className="qb" disabled={busy || running.length === servers.length} onClick={() => void startAll()}>
-            <Icon name="play" size={13} />
-            全部启动
-          </button>
-          <button className="qb" disabled={busy || running.length === 0} onClick={() => void stopAll()}>
-            <Icon name="stop" size={12} />
-            全部停止
-          </button>
-          <button
-            className="qb"
-            disabled={busy}
-            onClick={() => {
-              void refresh()
-              toast('已刷新服务器状态', 'success')
-            }}
-          >
-            <Icon name="refresh" size={14} />
-            刷新所有服务器
-          </button>
-          <button className="qb primary" onClick={onAdd}>
-            <Icon name="plus" size={15} />
-            添加新服务器
-          </button>
-        </div>
-        <div className="quick-note">
-          {listable.length} 个服务器 · 运行中 {running.length} · 在线{' '}
-          {onlineMax > 0 ? `${onlineTotal} / ${onlineMax}` : onlineTotal} · 内存{' '}
-          {memTotal > 0 ? formatBytes(memTotal) : '—'} · 累计运行 {formatDuration(uptimeTotal)}
-          {info && ` · 本机 ${info.cpus} 核 / ${formatBytes(info.totalMem)}`}
-        </div>
-        {proxies.length > 0 && (
-          <div className="quick-note" style={{ marginTop: 6 }}>
-            代理端（{proxies.map((p) => p.name).join('、')}）不列在这里 —— 它是整张网络的入口，
-            在左侧列表里作为那一组的根、在
-            <button className="link-btn" onClick={() => useStore.getState().setView('topology')}>
-              网络拓扑
+      <div className="dash-top">
+        <section className="quick-box">
+          <h3>快捷操作</h3>
+          <div className="quick-row">
+            <button className="qb" disabled={busy || running.length === servers.length} onClick={() => void startAll()}>
+              <Icon name="play" size={13} />
+              全部启动
             </button>
-            里看。
+            <button className="qb" disabled={busy || running.length === 0} onClick={() => void stopAll()}>
+              <Icon name="stop" size={12} />
+              全部停止
+            </button>
+            <button
+              className="qb"
+              disabled={busy}
+              onClick={() => {
+                void refresh()
+                toast('已刷新服务器状态', 'success')
+              }}
+            >
+              <Icon name="refresh" size={14} />
+              刷新所有服务器
+            </button>
+            <button className="qb primary" onClick={onAdd}>
+              <Icon name="plus" size={15} />
+              添加新服务器
+            </button>
           </div>
-        )}
-      </section>
+          <div className="quick-note">
+            {listable.length} 个服务器 · 运行中 {running.length} · 在线{' '}
+            {onlineMax > 0 ? `${onlineTotal} / ${onlineMax}` : onlineTotal} · 内存{' '}
+            {memTotal > 0 ? formatBytes(memTotal) : '—'} · 累计运行 {formatDuration(uptimeTotal)}
+            {info && ` · 本机 ${info.cpus} 核 / ${formatBytes(info.totalMem)}`}
+          </div>
+          {proxies.length > 0 && (
+            <div className="quick-note" style={{ marginTop: 6 }}>
+              代理端（{proxies.map((p) => p.name).join('、')}）不列在这里 —— 它是整张网络的入口，
+              在左侧列表里作为那一组的根、在
+              <button className="link-btn" onClick={() => useStore.getState().setView('topology')}>
+                网络拓扑
+              </button>
+              里看。
+            </div>
+          )}
+        </section>
+
+        <aside className={`ready-card ${crashed.length ? 'warn' : ''}`}>
+          <span className="ready-check">
+            <Icon name={crashed.length ? 'alert' : 'check'} size={16} strokeWidth={2.4} />
+          </span>
+          <div className="ready-main">
+            {crashed.length
+              ? `有 ${crashed.length} 台服务器异常退出`
+              : running.length
+                ? `${running.length} 台服务器运行中`
+                : listable.length
+                  ? `${listable.length} 台服务器已就绪`
+                  : '还没有服务器'}
+            <span>
+              {crashed.length
+                ? '点开对应的服务器，看看最后的日志。'
+                : running.length
+                  ? '实时日志、PID、内存与 TPS 都在控制台里。'
+                  : listable.length
+                    ? '已加入服务器列表，可以直接启动。'
+                    : '导入已有目录，或者下载一个新的服务端。'}
+            </span>
+          </div>
+        </aside>
+      </div>
 
       {crashed.length > 0 && (
         <div className="issue-bar error" style={{ margin: '0 0 12px' }}>
@@ -195,18 +242,112 @@ export function DashboardView({
         </div>
       )}
 
+      {focus && (
+        <div className="dash-detail">
+          <div className="detail-grid">
+            <section className="detail-card">
+              <div className="detail-head">
+                <span className="detail-icon">
+                  <Icon name="sliders" size={15} />
+                </span>
+                启动配置
+                <span className="tag green">自动生成</span>
+                <button onClick={() => onOpenServer(focus.id, 'properties')}>编辑</button>
+              </div>
+              <dl>
+                <div className="detail-row">
+                  <dt>Java 运行时</dt>
+                  <dd title={focus.javaPath || settings?.javaPath || ''}>
+                    {focus.javaPath || settings?.javaPath || '跟随全局 Java 设置'}
+                  </dd>
+                </div>
+                <div className="detail-row">
+                  <dt>内存分配</dt>
+                  <dd>
+                    {focus.memoryMin} ~ {focus.memoryMax} MB
+                  </dd>
+                </div>
+                <div className="detail-row">
+                  <dt>异常退出</dt>
+                  <dd className={focus.autoRestart ? 'ok' : undefined}>
+                    {focus.autoRestart ? '自动重启 · 已开启' : '自动重启 · 未开启'}
+                  </dd>
+                </div>
+                <div className="detail-row">
+                  <dt>累计运行</dt>
+                  <dd>{formatDuration(focus.totalUptime || 0)}</dd>
+                </div>
+              </dl>
+              <div className="detail-code">
+                {focus.startScript
+                  ? focus.startScript
+                  : `java -Xms${focus.memoryMin}M -Xmx${focus.memoryMax}M -jar ${
+                      focus.jar || 'server.jar'
+                    } nogui`}
+              </div>
+            </section>
+
+            <section className="detail-card">
+              <div className="detail-head">
+                <span className="detail-icon">
+                  <Icon name="server" size={15} />
+                </span>
+                服务器信息
+                <span className="tag">{kindLabel(focus.kind)}</span>
+                <button onClick={() => onOpenServer(focus.id, 'properties')}>属性</button>
+              </div>
+              <dl>
+                <div className="detail-row">
+                  <dt>监听端口</dt>
+                  <dd className={focus.runtime.port != null ? 'ok' : undefined}>
+                    {focus.runtime.port ?? '启动后显示'}
+                  </dd>
+                </div>
+                <div className="detail-row">
+                  <dt>Minecraft</dt>
+                  <dd>{focus.mcVersion || '未识别'}</dd>
+                </div>
+                <div className="detail-row">
+                  <dt>核心</dt>
+                  <dd title={focus.jar || focus.launchArgs || focus.startScript}>
+                    {focus.jar || focus.launchArgs || focus.startScript || '未设置'}
+                  </dd>
+                </div>
+                <div className="detail-row">
+                  <dt>所属网络</dt>
+                  <dd>{focus.networkId ? '已接入跨服网络' : '独立运行'}</dd>
+                </div>
+                <div className="detail-row">
+                  <dt>安装目录</dt>
+                  <dd title={focus.dir}>{focus.dir}</dd>
+                </div>
+              </dl>
+            </section>
+          </div>
+
+          <div className="ready-strip">
+            <span className="ready-check">
+              <Icon name={focusRunning ? 'activity' : 'zap'} size={16} />
+            </span>
+            <div className="ready-strip-main">
+              <b>{focusRunning ? `${focus.name} 正在运行` : `${focus.name} 已就绪`}</b>
+              <span>
+                {focusRunning
+                  ? '下一步：打开控制台，实时查看 PID、内存与 TPS。'
+                  : '下一步：启动它，实时日志会显示 PID、内存与 TPS。'}
+              </span>
+            </div>
+            <button className="btn primary" disabled={busy} onClick={() => void startFocus()}>
+              <Icon name={focusRunning ? 'terminal' : 'play'} size={14} />
+              {focusRunning ? '打开控制台' : '启动服务器'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {networkFor && <NetworkDialog server={networkFor} onClose={() => setNetworkFor(null)} />}
     </div>
   )
-}
-
-/** 状态文字的颜色档位 */
-function stateClass(status: ServerStatus, external: boolean): string {
-  if (external) return 'external'
-  if (status === 'running') return 'running'
-  if (status === 'crashed') return 'crashed'
-  if (status === 'starting' || status === 'stopping') return 'busy'
-  return ''
 }
 
 function ServerLine({
@@ -242,21 +383,23 @@ function ServerLine({
   // 跑着的服务器关心端口、人数、PID，没跑的关心它是什么核心、上次什么时候开的
   const sub = rt.externalRunning
     ? [
+        '外部启动',
         rt.port != null ? `:${rt.port}` : null,
         `${rt.onlineCount}/${rt.maxPlayers} 人在线`,
         '进程不是 CraftDesk 启的'
       ]
     : running
       ? [
-          rt.port != null ? `:${rt.port}` : null,
+          statusLabel(rt.status),
+          rt.port != null ? `端口 ${rt.port}` : null,
           rt.onlineCount > 0 ? `${rt.onlineCount}/${rt.maxPlayers} 人在线` : '无人在线',
           rt.pid != null ? `PID ${rt.pid}` : null,
           mem > 0 ? formatBytes(mem) : null,
           `已运行 ${formatDuration(uptime)}`
         ]
       : [
-          server.mcVersion,
-          kindLabel(server.kind),
+          statusLabel(rt.status),
+          server.jar || server.startScript || '未设置核心',
           server.lastStartedAt ? `上次启动 ${relativeTime(server.lastStartedAt)}` : '从未启动过'
         ]
 
@@ -271,6 +414,10 @@ function ServerLine({
       <div className="srv-main">
         <div className="srv-name">
           {server.name}
+          <span className="srv-version">
+            {kindLabel(server.kind)}
+            {server.mcVersion ? ` ${server.mcVersion}` : ''}
+          </span>
           {isProxyKind(server.kind) && <span className="tag cyan">入口</span>}
           {sharedPort && (
             <span className="tag red" title="有另一个服务器配了同一个端口，两者不能同时启动">
@@ -283,10 +430,6 @@ function ServerLine({
           {sub.filter(Boolean).join(' · ')}
         </div>
       </div>
-
-      <span className={`srv-state ${stateClass(rt.status, rt.externalRunning)}`}>
-        {rt.externalRunning ? '外部启动' : statusLabel(rt.status)}
-      </span>
 
       <div className="srv-actions">
         <button
@@ -304,7 +447,8 @@ function ServerLine({
             void toggle()
           }}
         >
-          <Icon name={running ? 'stop' : 'play'} size={running ? 13 : 14} />
+          <Icon name={running ? 'stop' : 'play'} size={running ? 12 : 13} />
+          {running ? '停止' : '启动'}
         </button>
         {!isProxyKind(server.kind) && (
           <button

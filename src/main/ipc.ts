@@ -6,6 +6,7 @@ import { isProxyKind } from '../shared/types'
 import { proxyJavaMajor, requiredJavaMajor } from '../shared/javaHint'
 import type {
   AppSettings,
+  ProxyForcedHost,
   BackupInfo,
   CreateServerRequest,
   DetectedServer,
@@ -99,7 +100,7 @@ import {
 import { initMcdrEnvironment, writeMcdrConfig, writeMcdrStartScript } from './mcdr'
 import { trashDirectory, whyNotDeletable } from './removal'
 import { listConfigs } from './configs'
-import { readProxyFile, writeProxyFields, writeProxyServers } from './proxyConfig'
+import { readProxyFile, writeProxyFields, writeProxyForcedHosts, writeProxyServers } from './proxyConfig'
 import { findJoinedNetwork, joinServerToNetwork, leaveNetwork } from './networkJoin'
 import { checkBackends } from './backends'
 import { buildTopology } from './topology'
@@ -1124,6 +1125,27 @@ export function registerIpc(ctx: Ctx): void {
       return fail(err)
     }
   })
+
+  ipcMain.handle(
+    'proxy:writeForcedHosts',
+    async (_e, id: string, hosts: ProxyForcedHost[]) => {
+      try {
+        const cfg = store.getServer(id)
+        if (!cfg) throw new Error('服务器不存在')
+        if (!isProxyKind(cfg.kind)) throw new Error('这台服务器不是代理端')
+        const parsed = await readProxyFile(cfg)
+        const names = new Set(parsed.servers.map((server) => server.name))
+        for (const host of hosts) {
+          const missing = host.targets.find((target) => !names.has(target))
+          if (missing) throw new Error(`${host.host} 指向的后端 ${missing} 不在 [servers] 里`)
+        }
+        await writeProxyForcedHosts(cfg, hosts)
+        return ok(true)
+      } catch (err) {
+        return fail(err)
+      }
+    }
+  )
 
   ipcMain.handle(
     'proxy:writeServers',

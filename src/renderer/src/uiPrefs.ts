@@ -28,6 +28,59 @@ export const DEFAULT_UI = {
   surfaceOpacity: 0.86
 } as const
 
+export const DEFAULT_ACCENT = '#3ddc73'
+export const DEFAULT_THEME_TRANSITION = 200
+export const THEME_TRANSITION_LIMITS = { min: 0, max: 1000 } as const
+
+/** 主题切换动画时长（毫秒），0 表示关闭 */
+export function clampThemeTransition(ms: number | undefined | null): number {
+  if (!Number.isFinite(ms as number)) return DEFAULT_THEME_TRANSITION
+  return Math.round(
+    Math.min(THEME_TRANSITION_LIMITS.max, Math.max(THEME_TRANSITION_LIMITS.min, ms as number))
+  )
+}
+
+export interface ThemePreset {
+  id: string
+  name: string
+  mode: 'dark' | 'light'
+  accent: string
+}
+
+/** 内置主题：模式 + 强调色，点一下同时改两项 */
+export const THEME_PRESETS: ThemePreset[] = [
+  { id: 'emerald', name: '翡翠', mode: 'dark', accent: '#3ddc73' },
+  { id: 'ocean', name: '海洋', mode: 'dark', accent: '#38bdf8' },
+  { id: 'violet', name: '紫夜', mode: 'dark', accent: '#a78bfa' },
+  { id: 'sunset', name: '日落', mode: 'dark', accent: '#fb923c' },
+  { id: 'dawn', name: '晨曦', mode: 'light', accent: '#16a34a' },
+  { id: 'sand', name: '暖砂', mode: 'light', accent: '#d97706' }
+]
+
+/** 只接受 #rgb / #rrggbb，避免把任意字符串塞进 CSS 变量 */
+export function clampAccent(value: string | undefined | null): string {
+  const raw = (value ?? '').trim()
+  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) return DEFAULT_ACCENT
+  if (raw.length === 4) {
+    return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`.toLowerCase()
+  }
+  return raw.toLowerCase()
+}
+
+/** 强调色上的文字用深色还是浅色：比较两种文字的 WCAG 对比度，取更高的 */
+export function accentInk(accent: string): string {
+  const hex = clampAccent(accent).slice(1)
+  const channel = (i: number): number => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  const lum = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+  const dark = 0.006 // #0b130d 的相对亮度
+  const whiteContrast = 1.05 / (lum + 0.05)
+  const darkContrast = (lum + 0.05) / (dark + 0.05)
+  return whiteContrast >= darkContrast ? '#ffffff' : '#0b130d'
+}
+
 export type WidthKind = keyof typeof WIDTH_LIMITS
 
 /** 把宽度夹到合理区间。拖拽、手输、旧配置都从这里过一道 */
@@ -88,6 +141,8 @@ export function clampOpacity(v: number, fallback: number): number {
 export interface UiStyle {
   /** 直接塞进 style 的 CSS 变量 */
   vars: Record<string, string>
+  /** 亮色 / 暗色主题类名 */
+  theme: 'dark' | 'light'
   /** 是否启用自定义背景（启用时面板会变半透明） */
   hasBackground: boolean
   /** 背景图层的样式；没有背景时为 null */
@@ -125,12 +180,18 @@ export function uiStyle(
     DEFAULT_UI.surfaceOpacity
   )
 
+  const accent = clampAccent(settings?.accentColor)
+  const transitionMs = clampThemeTransition(settings?.themeTransitionMs)
   return {
     vars: {
       '--side-w': `${sideWidth}px`,
       '--panel-w': `${panelWidth}px`,
-      '--surface-alpha': String(surfaceOpacity)
+      '--surface-alpha': String(surfaceOpacity),
+      '--accent': accent,
+      '--accent-ink': accentInk(accent),
+      '--theme-transition': `${transitionMs}ms`
     },
+    theme: settings?.theme === 'light' ? 'light' : 'dark',
     hasBackground,
     background: hasBackground && backgroundUrl ? { image: backgroundUrl, opacity: backgroundOpacity } : null
   }

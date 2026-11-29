@@ -361,7 +361,7 @@ function BackendRow({
         <span className="backend-name">
           {server?.name ?? node.name}
           {edge?.isTry && (
-            <span className="tag green" title="try 列表里的默认入口">
+            <span className="tag accent" title="try 列表里的默认入口">
               默认
             </span>
           )}
@@ -381,7 +381,7 @@ function BackendRow({
           {node.port != null && <span className="mono">:{node.port}</span>}
           {edge?.proxyMod ? (
             <span
-              className={`tag ${edge.secretOk === false ? 'red' : 'green'}`}
+              className={`tag ${edge.secretOk === false ? 'red' : 'accent'}`}
               title={`${edge.proxyMod}${edge.secretOk === false ? ' · 密钥不一致' : ''}`}
             >
               {edge.secretOk === false ? '密钥不符' : '已转发'}

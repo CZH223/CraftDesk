@@ -15,6 +15,8 @@ export function TitleBar(): JSX.Element {
   const servers = useStore((s) => s.servers)
   const activeId = useStore((s) => s.activeId)
   const active = servers.find((s) => s.id === activeId) ?? null
+  // Tauri 的 drag-region 自己处理双击最大化，再调一次会来回抵消。
+  const tauriRuntime = '__TAURI_INTERNALS__' in window
 
   useEffect(() => {
     void window.api.window.isMaximized().then((r) => r.ok && setMaximized(Boolean(r.data)))
@@ -22,12 +24,24 @@ export function TitleBar(): JSX.Element {
   }, [])
 
   return (
-    <div className="titlebar" onDoubleClick={() => void window.api.window.maximize()}>
-      <div className="app-logo" title="CraftDesk">
+    <div
+      className="titlebar"
+      data-tauri-drag-region
+      onDoubleClick={() => {
+        if (!tauriRuntime) void window.api.window.maximize()
+      }}
+    >
+      <div className="app-logo" data-tauri-drag-region title="CraftDesk">
         <img src="./logo.png" alt="CraftDesk" width={22} height={22} draggable={false} />
       </div>
-      <span className="app-name">CraftDesk</span>
-      {active && <span className="titlebar-sub">{active.name}</span>}
+      <span className="app-name" data-tauri-drag-region>
+        CraftDesk
+      </span>
+      {active && (
+        <span className="titlebar-sub" data-tauri-drag-region>
+          {active.name}
+        </span>
+      )}
 
       <div className="titlebar-right">
         <button className="win-btn" onClick={() => void window.api.window.minimize()} title="最小化">

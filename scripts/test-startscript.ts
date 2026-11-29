@@ -27,7 +27,7 @@ function cfgOf(partial: Partial<ServerConfig>): ServerConfig {
   return {
     id: 't',
     name: '测试服',
-    dir: 'M:\\Minecraft\\Server\\测试',
+    dir: 'C:\\Servers\\测试',
     jar: 'paper-26.2-129.jar',
     startScript: '',
     javaPath: 'C:\\Program Files\\Common Files\\Oracle\\Java\\javapath\\java.exe',
@@ -56,8 +56,8 @@ function cfgOf(partial: Partial<ServerConfig>): ServerConfig {
 
 function layoutOf(partial: Partial<ServerLayout>): ServerLayout {
   return {
-    root: 'M:\\Minecraft\\Server\\测试',
-    core: 'M:\\Minecraft\\Server\\测试',
+    root: 'C:\\Servers\\测试',
+    core: 'C:\\Servers\\测试',
     coreRel: '',
     isMcdr: false,
     mcdrStartCommand: null,
@@ -67,8 +67,8 @@ function layoutOf(partial: Partial<ServerLayout>): ServerLayout {
     mcPluginsDir: null,
     modsDir: null,
     configDir: null,
-    serverProperties: 'M:\\Minecraft\\Server\\测试\\server.properties',
-    playersDir: 'M:\\Minecraft\\Server\\测试',
+    serverProperties: 'C:\\Servers\\测试\\server.properties',
+    playersDir: 'C:\\Servers\\测试',
     isProxy: false,
     proxyConfigFile: null,
     configuredPort: 25565,
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
   console.log('\n══ 核心在子目录（MCDReforged 那类布局）══')
   const b = buildStartScript(
     cfgOf({ jar: 'server/fabric-server-launch.jar' }),
-    layoutOf({ coreRel: 'server', core: 'M:\\Minecraft\\Server\\测试\\server' })
+    layoutOf({ coreRel: 'server', core: 'C:\\Servers\\测试\\server' })
   )
   check('先进入核心目录', b.content.includes('cd server'), true)
   check('jar 去掉重复的子目录前缀', b.content.includes('-jar fabric-server-launch.jar'), true)
@@ -120,12 +120,12 @@ async function main(): Promise<void> {
   // 核心目录之外的路径（比如 jar 在外层）就得用绝对路径，否则 cd 之后找不到
   const outside = buildStartScript(
     cfgOf({ jar: 'launcher/start.jar' }),
-    layoutOf({ coreRel: 'server', core: 'M:\\Minecraft\\Server\\测试\\server' })
+    layoutOf({ coreRel: 'server', core: 'C:\\Servers\\测试\\server' })
   )
   check(
     '核心目录外的 jar 用绝对路径',
-    outside.content.includes('M:\\Minecraft\\Server\\测试\\launcher\\start.jar') ||
-      outside.content.includes('"M:\\Minecraft\\Server\\测试\\launcher\\start.jar"'),
+    outside.content.includes('C:\\Servers\\测试\\launcher\\start.jar') ||
+      outside.content.includes('"C:\\Servers\\测试\\launcher\\start.jar"'),
     true
   )
 
@@ -148,7 +148,7 @@ async function main(): Promise<void> {
   // MCDR 托管的服务器要起的是 MCDR 自己，不是服务端核心
   const mcdrScript = buildStartScript(
     cfgOf({ mcdr: true, pythonPath: 'C:\\Python313\\python.exe', jar: 'server/server.jar' }),
-    layoutOf({ coreRel: 'server', core: 'M:\\Minecraft\\Server\\测试\\server', isMcdr: true })
+    layoutOf({ coreRel: 'server', core: 'C:\\Servers\\测试\\server', isMcdr: true })
   )
   check('MCDR 用 python -m mcdreforged 启动', mcdrScript.content.includes('-m mcdreforged'), true)
   check('MCDR 脚本不再 cd 进核心目录（它自己会切）', mcdrScript.content.includes('cd server'), false)

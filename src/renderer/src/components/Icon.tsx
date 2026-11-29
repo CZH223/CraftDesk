@@ -18,6 +18,7 @@ export type IconName =
   | 'chevron-left'
   | 'chevron-up'
   | 'play'
+  | 'pause'
   | 'stop'
   | 'restart'
   | 'trash'
@@ -32,7 +33,6 @@ export type IconName =
   | 'check'
   | 'activity'
   | 'cpu'
-  | 'clock'
   | 'send'
   | 'file'
   | 'file-text'
@@ -40,22 +40,21 @@ export type IconName =
   | 'shield'
   | 'user-plus'
   | 'ban'
-  | 'more'
   | 'minimize'
   | 'maximize'
   | 'restore'
   | 'globe'
   | 'sliders'
-  | 'list'
   | 'monitor'
   | 'zap'
   | 'server'
   | 'box'
-  | 'pickaxe'
   | 'network'
   | 'wrench'
   | 'image'
   | 'map'
+  | 'sun'
+  | 'moon'
 
 const PATHS: Record<IconName, ReactNode> = {
   dashboard: (
@@ -88,6 +87,14 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M9 4v13.5M15 6.5V20" />
     </>
   ),
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2" />
+      <path d="M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6" />
+    </>
+  ),
+  moon: <path d="M20.2 14.3A8.4 8.4 0 019.7 3.8a8.4 8.4 0 1010.5 10.5z" />,
   'folder-open': (
     <>
       <path d="M3 7.2a2 2 0 012-2h3.6l2 2.3H19a2 2 0 012 2v1.2" />
@@ -148,6 +155,12 @@ const PATHS: Record<IconName, ReactNode> = {
   'chevron-right': <path d="M9.5 6l6 6-6 6" />,
   'chevron-left': <path d="M14.5 6l-6 6 6 6" />,
   play: <path d="M7 4.8v14.4a.9.9 0 001.37.77l11.4-7.2a.9.9 0 000-1.54l-11.4-7.2A.9.9 0 007 4.8z" />,
+  pause: (
+    <>
+      <rect x="6" y="4.5" width="4.2" height="15" rx="1.3" />
+      <rect x="13.8" y="4.5" width="4.2" height="15" rx="1.3" />
+    </>
+  ),
   stop: <rect x="5.5" y="5.5" width="13" height="13" rx="2" />,
   restart: (
     <>
@@ -227,12 +240,6 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M3 10h3.5M3 14h3.5M17.5 10H21M17.5 14H21" />
     </>
   ),
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="8.6" />
-      <path d="M12 7v5.3l3.4 2" />
-    </>
-  ),
   send: (
     <>
       <path d="M12 19.5V5" />
@@ -278,13 +285,6 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M5.9 18.1L18.1 5.9" />
     </>
   ),
-  more: (
-    <>
-      <circle cx="5.5" cy="12" r="1.4" />
-      <circle cx="12" cy="12" r="1.4" />
-      <circle cx="18.5" cy="12" r="1.4" />
-    </>
-  ),
   minimize: <path d="M5 12h14" />,
   maximize: <rect x="5" y="5" width="14" height="14" rx="1.6" />,
   restore: (
@@ -306,14 +306,6 @@ const PATHS: Record<IconName, ReactNode> = {
       <circle cx="5" cy="12" r="1.9" />
       <circle cx="12" cy="9" r="1.9" />
       <circle cx="19" cy="15" r="1.9" />
-    </>
-  ),
-  list: (
-    <>
-      <path d="M8.5 6.5h12M8.5 12h12M8.5 17.5h12" />
-      <circle cx="4" cy="6.5" r="1.1" />
-      <circle cx="4" cy="12" r="1.1" />
-      <circle cx="4" cy="17.5" r="1.1" />
     </>
   ),
   monitor: (
@@ -344,13 +336,6 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M12 7.6v4.2M5.6 16.4v-2.2a1.6 1.6 0 011.6-1.6h9.6a1.6 1.6 0 011.6 1.6v2.2" />
     </>
   ),
-  pickaxe: (
-    <>
-      <path d="M6.2 5.4C9.6 3.6 14.4 3.6 17.8 5.4" />
-      <path d="M4.6 7.6c1.6-1.6 3.9-2.6 6.3-2.9" />
-      <path d="M9 9.5l9.8 9.8a1.6 1.6 0 01-2.3 2.3L6.7 11.8" />
-    </>
-  ),
   // 扳手：给 Forge / NeoForge 这类「装上去再拼出来」的服务端用
   wrench: (
     <>
@@ -376,7 +361,7 @@ export function Icon({
   strokeWidth = 1.7,
   fill
 }: IconProps): JSX.Element {
-  const solid = name === 'play' || name === 'send' || name === 'check' || !!fill
+  const solid = name === 'play' || name === 'pause' || name === 'send' || name === 'check' || !!fill
   return (
     <svg
       width={size}

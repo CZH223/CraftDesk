@@ -108,7 +108,8 @@ export const useStore = create<State>((set, get) => ({
   pythonList: [],
   stats: {},
   activeId: null,
-  view: 'console',
+  // 打开软件先给总览：刚添加完服务器的人最需要看到「现在有哪些、能不能启」
+  view: 'dashboard',
   panel: 'files',
   panelOpen: true,
   listCollapsed: false,

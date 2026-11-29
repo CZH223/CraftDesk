@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { FileEditor } from '../components/FileEditor'
 import { Confirm, Field, Switch } from '../components/ui'
@@ -6,6 +6,7 @@ import { useStore } from '../store'
 import { isProxyKind } from '../../../shared/types'
 import type {
   BackendCheck,
+  ProxyForcedHost,
   ServerView,
   TomlField,
   VelocityFile,
@@ -136,11 +137,45 @@ const BASIC_GROUPS: Record<'velocity' | 'bungee', { title: string; keys: string[
   ]
 }
 
-const SECTION_LABELS: Record<string, string> = {
-  'packet-limiter': '数据包限流',
-  'forced-hosts': '强制主机名',
-  'advanced': '高级网络选项',
-  query: 'Query 协议'
+const SECTION_META: Record<string, { label: string; hint: string }> = {
+  'packet-limiter': {
+    label: '数据包限流',
+    hint: '限制单个连接每秒能发多少包，防止恶意客户端拖垮代理端。'
+  },
+  advanced: {
+    label: '高级网络选项',
+    hint: 'TCP 快速打开、HAProxy、登录限流、指令日志等底层开关。'
+  },
+  query: {
+    label: 'Query 协议',
+    hint: '允许服务器列表或监控工具查询代理端的在线人数与描述。'
+  }
+}
+
+const ADVANCED_FIELDS: Record<string, { label: string; hint?: string }> = {
+  enabled: { label: '启用' },
+  interval: { label: '统计间隔（毫秒）' },
+  'max-packet-rate': { label: '每秒最大数据包' },
+  'max-packet-burst': { label: '突发包上限' },
+  'compression-threshold': { label: '压缩阈值（字节）' },
+  'compression-level': { label: '压缩级别' },
+  'login-ratelimit': { label: '登录限流（毫秒）' },
+  'connection-timeout': { label: '连接超时' },
+  'read-timeout': { label: '读取超时' },
+  'tcp-fast-open': { label: 'TCP Fast Open' },
+  'tcp-fast-open-connect': { label: 'TCP Fast Open 连接' },
+  'haproxy-protocol': { label: 'HAProxy PROXY 协议' },
+  'query-enabled': { label: '启用 Query' },
+  'query-port': { label: 'Query 端口' },
+  'query-map-enabled': { label: 'Query 中显示地图' },
+  'show-ping-requests': { label: '显示 Ping 请求' },
+  'failover-on-unexpected-server-disconnect': {
+    label: '后端意外断开时自动切换',
+    hint: '关闭后，后端崩溃时玩家会直接断开，而不是转到其它后端。'
+  },
+  'announce-proxy-commands': { label: '向玩家宣告代理指令' },
+  'log-command-executions': { label: '记录代理指令' },
+  'log-player-connections': { label: '记录玩家连接' }
 }
 
 type Tab = 'basic' | 'backends' | 'advanced'
@@ -297,6 +332,20 @@ export function ProxyView({ server }: { server: ServerView }): JSX.Element {
         )}
       </div>
 
+      <div className="proxy-overview">
+        <span className="proxy-overview-icon"><Icon name="network" size={18} /></span>
+        <div>
+          <b>跨服代理</b>
+          <span>
+            监听玩家连接，并按规则转发到 {format === 'velocity' ? '[servers]' : 'servers:'} 里的后端。
+            基础设置管验证与转发；
+            {format === 'velocity'
+              ? '强制主机名可以按域名指定入口后端；高级设置管限流、Query 与底层网络选项。'
+              : '监听器与玩家验证都在基础设置里修改。'}
+          </span>
+        </div>
+      </div>
+
       {tab === 'basic' && (
         <BasicTab
           fields={fields}
@@ -327,7 +376,7 @@ export function ProxyView({ server }: { server: ServerView }): JSX.Element {
       )}
 
       {tab === 'advanced' && format === 'velocity' && (
-        <AdvancedTab fields={fields} onSaved={() => void reload()} server={server} />
+        <AdvancedTab fields={fields} file={file} onSaved={() => void reload()} server={server} />
       )}
 
       {rawOpen && (
@@ -944,14 +993,184 @@ function StatCard({
   )
 }
 
+// ------------------------------------------------------------------ 强制主机名
+
+type ForcedRow = ProxyForcedHost & { uid: number }
+
+function asRows(list: ProxyForcedHost[]): ForcedRow[] {
+  return list.map((host, uid) => ({ ...host, uid }))
+}
+
+function ForcedHostsEditor({
+  server,
+  file,
+  onSaved
+}: {
+  server: ServerView
+  file: VelocityFile
+  onSaved: () => void
+}): JSX.Element {
+  const toast = useStore((s) => s.toast)
+  const [hosts, setHosts] = useState<ForcedRow[]>(() => asRows(file.forcedHosts))
+  const nextUid = useRef(file.forcedHosts.length)
+  const [saving, setSaving] = useState(false)
+
+  // 外部重新读取后同步一次本地编辑状态
+  useEffect(() => {
+    setHosts(asRows(file.forcedHosts))
+    nextUid.current = file.forcedHosts.length
+  }, [file])
+
+  const names = file.servers.map((s) => s.name)
+  const plain = hosts.map(({ uid: _uid, ...host }) => host)
+  const dirty = JSON.stringify(plain) !== JSON.stringify(file.forcedHosts)
+  const unused = names.filter((name) => !hosts.some((h) => h.targets.includes(name)))
+
+  const add = (name?: string): void =>
+    setHosts((list) => [...list, { host: '', targets: name ? [name] : [], uid: nextUid.current++ }])
+
+  const patch = (index: number, value: Partial<ProxyForcedHost>): void =>
+    setHosts((list) => list.map((h, i) => (i === index ? { ...h, ...value } : h)))
+
+  const save = async (): Promise<void> => {
+    const seen = new Set<string>()
+    for (const h of hosts) {
+      const host = h.host.trim().toLowerCase()
+      if (!host) {
+        toast('主机名不能为空', 'error')
+        return
+      }
+      if (seen.has(host)) {
+        toast(`主机名重复：${host}`, 'error')
+        return
+      }
+      if (!h.targets.length) {
+        toast(`请给 ${host} 选择至少一个后端`, 'error')
+        return
+      }
+      const unknown = h.targets.filter((target) => !names.includes(target))
+      if (unknown.length) {
+        toast(`后端 ${unknown.join('、')} 不在 [servers] 里，请先在「后端服务器」添加`, 'error')
+        return
+      }
+      seen.add(host)
+    }
+    setSaving(true)
+    const res = await window.api.proxy.writeForcedHosts(server.id, plain)
+    setSaving(false)
+    if (res.ok) {
+      toast('强制主机名已保存，重启代理端后生效', 'success')
+      onSaved()
+    } else {
+      toast(res.error ?? '保存失败', 'error')
+    }
+  }
+
+  return (
+    <div className="form-section">
+      <div className="forced-head">
+        <div>
+          <h3>强制主机名</h3>
+          <div className="hint" style={{ marginTop: 4 }}>
+            玩家使用这个域名连接时，固定转发到指定后端；不配置则按 [servers] 的 try 顺序进入。
+          </div>
+        </div>
+        <div className="forced-head-actions">
+          <button className="btn sm" onClick={() => add()}>
+            <Icon name="plus" size={13} />
+            添加
+          </button>
+          <button className="btn primary sm" disabled={!dirty || saving} onClick={() => void save()}>
+            <Icon name="save" size={13} />
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </div>
+
+      {unused.length > 0 && (
+        <div className="forced-suggest">
+          <span>从已添加的后端快速生成：</span>
+          {unused.map((name) => (
+            <button key={name} className="chip-btn" onClick={() => add(name)}>
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <datalist id="forced-backends">
+        {names.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+
+      <div className="forced-columns">
+        <span>玩家连接的主机名</span>
+        <span>转发到后端（多个用逗号分隔）</span>
+        <span />
+      </div>
+
+      <div className="forced-list">
+        {hosts.map((entry, index) => (
+          <div className="forced-row" key={entry.uid}>
+            <input
+              className="input"
+              value={entry.host}
+              placeholder="lobby.example.com"
+              spellCheck={false}
+              onChange={(e) => patch(index, { host: e.target.value })}
+            />
+            <input
+              className="input"
+              list="forced-backends"
+              value={entry.targets.join(', ')}
+              placeholder="后端名称，多个用逗号分隔"
+              spellCheck={false}
+              onChange={(e) =>
+                patch(index, {
+                  targets: e.target.value
+                    .split(',')
+                    .map((value) => value.trim())
+                    .filter(Boolean)
+                })
+              }
+            />
+            <button
+              className="icon-btn"
+              title="删除这条强制主机名"
+              style={{ width: 30, height: 30 }}
+              onClick={() => setHosts((list) => list.filter((_, i) => i !== index))}
+            >
+              <Icon name="trash" size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {hosts.length === 0 && (
+        <div className="hint" style={{ padding: '10px 0' }}>
+          还没有强制主机名。玩家会按 [servers] 的尝试顺序进入。
+        </div>
+      )}
+      {names.length === 0 && (
+        <div className="hint" style={{ paddingTop: 8 }}>
+          先在「后端服务器」里添加后端，再回来配置入口域名。
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------ 高级
 
 function AdvancedTab({
   fields,
+  file,
   server,
   onSaved
 }: {
   fields: TomlField[]
+  file: VelocityFile
   server: ServerView
   onSaved: () => void
 }): JSX.Element {
@@ -962,7 +1181,8 @@ function AdvancedTab({
   const sections = useMemo(() => {
     const map = new Map<string, TomlField[]>()
     for (const f of fields) {
-      if (!f.section) continue
+      // [forced-hosts] 由专用编辑器管理：它需要删除整行，而不是写空值
+      if (!f.section || f.section === 'forced-hosts' || f.section === 'servers') continue
       const list = map.get(f.section) ?? []
       list.push(f)
       map.set(f.section, list)
@@ -997,9 +1217,16 @@ function AdvancedTab({
   return (
     <div className="dash" style={{ padding: 0 }}>
       <div className="form">
+        <ForcedHostsEditor server={server} file={file} onSaved={onSaved} />
+
         {sections.map(([section, list]) => (
           <div className="form-section" key={section}>
-            <h3>{SECTION_LABELS[section] ?? section}</h3>
+            <h3>{SECTION_META[section]?.label ?? section}</h3>
+            {SECTION_META[section]?.hint && (
+              <div className="hint" style={{ margin: '-4px 0 12px' }}>
+                {SECTION_META[section].hint}
+              </div>
+            )}
             {list.map((f) => {
               const key = keyOf(f)
               const value = draft[key] ?? f.value
@@ -1007,8 +1234,11 @@ function AdvancedTab({
               return (
                 <Field
                   key={key}
-                  label={f.key}
-                  hint={f.comment ? f.comment.split('\n')[0].slice(0, 42) : undefined}
+                  label={ADVANCED_FIELDS[f.key]?.label ?? f.key}
+                  hint={
+                    ADVANCED_FIELDS[f.key]?.hint ??
+                    (f.comment ? f.comment.split('\n')[0].slice(0, 42) : undefined)
+                  }
                 >
                   {isBool ? (
                     <Switch

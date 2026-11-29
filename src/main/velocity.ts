@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type {
+  ProxyForcedHost,
   TomlField,
   TomlValueType,
   VelocityFile,
@@ -50,6 +51,7 @@ interface ParseResult {
   fields: TomlField[]
   servers: VelocityServerEntry[]
   tryList: string[]
+  forcedHosts: ProxyForcedHost[]
 }
 
 /** 按行解析，每段值都记住自己在文件里的行区间 */
@@ -135,7 +137,14 @@ export function parseVelocityToml(raw: string): ParseResult {
     ? [...tryField.value.matchAll(/["']([^"']+)["']/g)].map((m) => m[1])
     : []
 
-  return { fields, servers, tryList }
+  const forcedHosts = fields
+    .filter((f) => f.section === 'forced-hosts' && f.type === 'array')
+    .map((f) => ({
+      host: f.key,
+      targets: [...f.value.matchAll(/["']([^"']+)["']/g)].map((m) => m[1])
+    }))
+
+  return { fields, servers, tryList, forcedHosts }
 }
 
 /** 读 velocity.toml + forwarding.secret */
@@ -173,6 +182,7 @@ export async function readVelocityFile(dir: string): Promise<VelocityFile> {
     fields: parsed.fields,
     servers: parsed.servers,
     tryList: parsed.tryList,
+    forcedHosts: parsed.forcedHosts,
     secret,
     secretFile,
     raw
@@ -259,5 +269,66 @@ export async function writeVelocityServers(
   body.push('')
 
   lines.splice(sectionStart + 1, sectionEnd - sectionStart - 1, ...body)
+  await fs.writeFile(path, lines.join('\n'), 'utf-8')
+}
+
+function tomlQuote(value: string): string {
+  let out = '"'
+  for (const ch of value) {
+    if (ch === '\\') out += '\\\\'
+    else if (ch === '"') out += '\\"'
+    else out += ch
+  }
+  return `${out}` + '"'
+}
+
+/** 重写 [forced-hosts]；删掉条目就是删掉配置行。 */
+export async function writeVelocityForcedHosts(
+  dir: string,
+  hosts: ProxyForcedHost[]
+): Promise<void> {
+  const path = join(dir, 'velocity.toml')
+  const raw = await fs.readFile(path, 'utf-8')
+  const lines = raw.split(/\r?\n/)
+  const start = lines.findIndex((line) => line.trim() === '[forced-hosts]')
+  let end = lines.length
+  if (start >= 0) {
+    for (let i = start + 1; i < lines.length; i++) {
+      if (/^\s*\[[^\]]+\]\s*$/.test(lines[i])) {
+        end = i
+        break
+      }
+    }
+  }
+  const leading: string[] = []
+  if (start >= 0) {
+    for (let i = start + 1; i < end; i++) {
+      if (lines[i].trim().startsWith('#')) leading.push(lines[i])
+      else break
+    }
+  }
+  const leadingSet = new Set(leading.map((line) => line.replace(/^#/, '').trim()))
+  const comments = new Map(
+    parseVelocityToml(raw).fields
+      .filter((f) => f.section === 'forced-hosts' && f.comment)
+      .map((f) => [f.key.toLowerCase(), f.comment])
+  )
+  const body: string[] = []
+  for (const host of hosts) {
+    const hostName = host.host.trim()
+    const comment = comments.get(hostName.toLowerCase())
+    if (comment) {
+      for (const line of comment.split('\n')) {
+        if (!leadingSet.has(line.trim())) body.push(`# ${line}`)
+      }
+    }
+    body.push(`${tomlQuote(hostName)} = [${host.targets.map(tomlQuote).join(', ')}]`)
+  }
+  if (start >= 0) {
+    lines.splice(start + 1, end - start - 1, ...leading, '', ...body, '')
+  } else if (hosts.length > 0) {
+    if (lines.length && lines[lines.length - 1].trim()) lines.push('')
+    lines.push('[forced-hosts]', '# 玩家使用这些主机名连接时，固定转发到指定后端。', '', ...body, '')
+  }
   await fs.writeFile(path, lines.join('\n'), 'utf-8')
 }

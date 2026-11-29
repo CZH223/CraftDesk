@@ -3,11 +3,12 @@
   <h1>CraftDesk</h1>
   <p><b>Minecraft 多服务器管理器</b></p>
   <p>在一个窗口里管理你的所有 Minecraft 服务端：启停、看日志、装模组、管玩家、连跨服。</p>
-  <p>此README由Deepseek V4.1 Flash总结</p>
+  <p>此 README 描述的是 Tauri 版；`src/main` 里的 Electron 实现作为迁移参考保留。</p>
 
-[![Electron](https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Version](https://img.shields.io/badge/Version-release%201.0.0-22c55e)](package.json)
 [![License](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?logo=windows&logoColor=white)](#系统要求)
 
@@ -48,6 +49,10 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
 ### 模组与插件
 
 - **四类分开**：MCDReforged 插件、代理端插件、服务端插件、模组互不混淆，各自显示启用状态。
+- **模组图标**：从 `fabric.mod.json`、`mods.toml` 的 `logoFile` 或 jar 内的
+  `icon.png` / `logo.png` 读取并显示；没有图标时回退到类型图标。
+- **可忽略提示**：前置缺失、前置被禁用、仅客户端模组三条提示都可以点 × 忽略，
+  切换服务器或重新打开面板后恢复。
 - **单独或批量禁用 / 启用**：改扩展名，文件留在原地；也可以直接删除单个文件。
   列表支持复选框多选、全选当前筛选结果、反选和清空；选中后底部会浮出操作条，
   直接启用、禁用或取消选择，也可以用「一键启用 / 一键禁用」处理整个筛选结果。
@@ -57,8 +62,16 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
   只在服务端生效的标「仅服务端」，并给出汇总和筛选，方便清理多余模组。
 - **关系星图**：以任意模组为中心画一张依赖星图，前置在左、依赖者在右，
   缺失的前置画成红点。可平移缩放，点节点换中心。
+- **按版本 loader 落盘**：安装时看所选版本自己的 `loaders`（paper / bukkit / spigot
+  进 `plugins/`，fabric / forge / neoforge 进 `mods/`），不依赖不可靠的
+  `project_type`；Paper / 代理端默认先显示插件页。
+- **服务器列表图标**：服务器属性页顶部有「Minecraft 服务器图标」入口；选择任意尺寸
+  PNG 后自动缩放成 64×64，写成服务器根目录（`server.properties` 旁边）的
+  `server-icon.png`，重启后客户端可见。
 - **在线安装**：内置 Modrinth、Hangar、SpigotMC、CurseForge、MCDReforged 五个下载源，
   按当前服务器的版本与加载器过滤，服务端不支持的会标红提示。
+- **实时下载进度**：装模组、插件或 MCDR 插件时显示与新建服务器一致的进度页
+  （平滑百分比、速度、阶段、目标目录），不再只有一个「下载中…」。
 
 ### 跨服网络（Velocity / BungeeCord / Waterfall）
 
@@ -72,6 +85,8 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
   FabricProxy-Lite 只支持 Velocity、接 BungeeCord 时会把玩家踢掉这类问题。
 - **配置编辑**：Velocity 的 `velocity.toml`、BungeeCord / Waterfall 的 `config.yml`
   都能直接在界面里改，注释原样保留。
+- **强制主机名**：按域名固定入口后端，条目可随时增删；候选后端跟随 `[servers]` 动态生成，
+  不再是几行写死的示例域名。代理端页面顶部有功能概览，高级选项与配置段已补中文说明。
 - **一键添加后端**：从已导入的服务器里点选一台，自动填好名称与 `127.0.0.1:端口`；
   删除或重排后端时会同步维护 `priorities`，不会把代理端改到起不来。
 - **加入网络（自动配置转发）**：导入或新建服务器时可以直接选一个代理端网络；导入后在
@@ -100,23 +115,23 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
   草地、水、沙、树叶、建筑方块各有颜色，按高度做晕渲，山脊与河谷有立体感。
 - **缩放与拖动**：滚轮以鼠标位置为中心缩放，拖动平移；鼠标指到的位置实时显示 X / Z / Y。
   画面用 `<canvas>` 绘制，平移 / 缩放只重画一帧，不移动成百上千个 DOM 节点，拖起来更跟手。
-- **多级地图**：放大时 1 像素 = 1 个方块；缩小时按 2×2 / 3×3 / 4×4 格合并渲染；
-  再缩小则每个 `.mca` 区域只画一个平均色，几百个 region 的世界也能一眼看全。
-  一次解析 region 同时产出四档分辨率，切换缩放不再重复解压区块。
-- **高速渲染**：region 解析和 PNG 编码放在独立 worker 池里，最多 4 个同时跑；
-  主进程只写缓存，窗口不会因为渲染地图而卡住。已生成的瓦片在内存里做 LRU，
-  拖动回来时直接复用。
-- **坐标到达**：在工具栏直接输入 X / Z 跳转到指定方块坐标，从总览跳回 1:1 视图。
-- **虚空透明**：没有地表数据的区域保持透明，不会被总览色或占位色盖住。
+- **多级地图**：放大时 1 像素 = 1 个方块；缩小时自动在 2×2 / 4×4 / 8×8 / 16×16 / 32×32 / 64×64
+  之间切换，比例与档位始终对应。缩放下限按主城范围自动适配，不会缩到只剩空白。
+  每个 region 只渲染当前缩放需要的那一档，切换时复用缓存。
+- **高速渲染**：region 解析与 PNG 编码在 Rust 侧完成，前端只画视口附近已经
+  解码好的瓦片；内存里做 LRU，拖动回来时直接复用。
+- **坐标到达**：在工具栏直接输入 X / Z 跳转到指定方块坐标，并自动定位到 1:1 视图。
+- **虚空透明**：没有地表数据的区域保持透明，不会被占位色盖住。
 - **导出地图**：可以导出当前维度的整张 PNG，也可以按连通块分块导出——区域之间只要
-  有边或角相连就算同一块，完全独立的才拆成单独的图。背景透明。导出前可以用
-  **滑杆 + 数字**选择长边像素（默认 4096，最高 32768）；对话框会显示实际输出尺寸、
-  预计文件大小，16384 / 32768 级别会提示文件体积与耗时。大图采用流式拼接，
-  不会一次性分配整张图的 RGBA 内存。
+  有边或角相连就算同一块，完全独立的才拆成单独的图。背景透明。导出前选择
+  **每像素代表 1×1 – 16×16 个方块**（默认 4×4），数值越大文件越小；对话框会显示
+  实际输出尺寸与按像素密度、区域色差估算的文件大小，过大时会提示体积与耗时。大图采用流式拼接，
+  不会一次性分配整张图的 RGBA 内存。导出时显示平滑进度页，可以看到当前区域与完成比例；导出中可以暂停、继续或取消，已写完的图片会保留。
 - **三个维度**：主世界、下界、末地分别切到存档里的 `region` / `DIM-1` / `DIM1`。
   同时支持 26.x 的新世界布局 `world/dimensions/minecraft/<dimension>/region`。
 - **按需加载**：一个 region 渲染成一块图并缓存，只加载视口附近的区块；
-  几百个 region 的大存档也能用，不会一次性把主进程卡住。
+  几百个 region 的大存档也能用，不会一次性把主进程卡住。打开地图或切换维度时
+  自动按核心区域居中并适应视口，拖动/缩放会限制在地图范围内，不会再偏到一边留下大片空白。
 - **在线玩家位置**：地图上用玩家头像标出在线玩家的位置，每 4 秒刷新，
   旁边显示名字；切换维度时只显示当前维度的玩家。CraftDesk 启动的服务器直接
   通过控制台读取；外部启动的服务器优先走 RCON，没开 RCON 时从 `logs/latest.log`
@@ -128,7 +143,9 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
   点击头像即可追踪；离线玩家显示「离线」，点击同样能查看档案。选中后显示
   正版状态（Mojang 核对）、玩家 UUID、全身皮肤（Mineatar 渲染）、经验等级、
   生命 / 饥饿、主背包、装备、副手、末影箱，以及潜影盒 / 收纳袋内容预览。
-  物品图标按当前 Minecraft 版本从公开资源仓库加载；取不到的物品用色块占位。
+  物品图标优先从服务端 `mods/*.jar` 和本机 `.minecraft` 资源读取，打开玩家时
+  一次性预取背包、末影箱与潜影盒内容；原版物品找不到时才回退公开资源仓库。模组物品从本地 jar 直接显示，
+  未识别的条目使用中性占位块，不再显示大写缩写。
   背包数据来自 `playerdata` 的最近一次自动保存，面板底部会写明存档时间。
   普通玩家管理列表不再显示 UUID（UUID 只在玩家档案详情里展示）。
 
@@ -152,9 +169,20 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
 ### 界面
 
 - 深色三栏布局：图标栏 / 服务器列表 / 主工作区 / 右侧面板，面板可折叠。
+- **玻璃主题**：半透明面板、细描边与荧光操作点，背景带轻微网格与径向光；默认黑绿，可换亮色或任意强调色。
+- **总览**：快捷操作、就绪状态、服务器列表，以及选中服务器的「启动配置 / 服务器信息」卡片。
+- **控制台**：摘要卡、PID/端口/内存/在线/TPS/运行统计、分级着色日志与单行指令输入。
+- **新建与下载**：服务端类型卡片、双列基本信息、内存滑条与启动选项；安装时切换为实时进度页。
+  模组 / 插件下载与地图导出复用同一套平滑进度页。
+- **默认图标**：未自定义的服务器显示草方块；标题栏与应用图标使用裁掉文字的方块徽标。
+- **动效**：弹窗缩放、列表错峰浮入、进度流光、运行状态脉冲，并尊重系统的减少动态效果设置；主题渐变有自己的时长滑杆，设为 0 即关闭。
+- **设置分区**：外观、Java、Python/MCDR、默认值、下载源、行为、数据与运行环境各自成卡，
+  可折叠并记住展开状态；分区标题带图标，Java/Python 版本用状态徽标显示。
+- **亮色 / 暗色与主题**：左下角一键切换模式；内置翡翠、海洋、紫夜、日落、晨曦、暖砂
+  六套主题，也可以直接用取色器自定义强调色，按钮、滑条、选中态以及「默认 / 已转发」
+  徽标同步变化。切换时旧主题底色淡出，时长可在设置里用滑杆调整（默认 0.2 s）。
 - **两侧栏宽度可调**：拖动分界线或用设置里的数值，双击恢复默认。
-- **背景自定义**：换成自己的图片，并分别调整背景与面板的不透明度。
-- 界面参照现代桌面应用的信息层级组织，长时间盯着日志也不累。
+- **背景自定义**：换成自己的图片，并分别调整背景与面板的不透明度；界面不透明度可降到 0%，只留背景图。
 
 ### 外置辅助端（MCDReforged）
 
@@ -170,12 +198,14 @@ Velocity 或 BungeeCord 把玩家转进去。CraftDesk 会把它们的关系、�
 | 操作系统 | Windows 10 / 11（64 位） |
 | Java | 按服务端版本而定，CraftDesk 会自动扫描本机 Java 并推荐合适的版本 |
 | Python | 仅在用 MCDReforged 托管时需要，3.8 及以上 |
-| 磁盘占用 | 程序本体约 65 MB；服务器与备份另计 |
+| 磁盘占用 | 程序本体约 6.80 MB；服务器与备份另计 |
+| WebView2 | Windows 10/11 通常自带；缺失时需安装 Microsoft Edge WebView2 Runtime |
 
 ## 下载
 
 在 [Releases](https://github.com/CZH223/CraftDesk/releases) 页面下载最新的
-`CraftDesk-<版本>-portable.exe`。单文件、双击即用、不需要安装，也不申请管理员权限。
+`craftdesk.exe`。单文件、双击即用、不需要安装，也不申请管理员权限。
+这是 Tauri 版本（约 6.80 MB），依赖系统 WebView2。
 
 第一次运行会在 **exe 旁边**创建一个 `data` 目录，配置与服务器图标都在里面：
 
@@ -220,16 +250,23 @@ CraftDesk 已经自动尝试 UTF-8 与 GBK 两种解码。若仍然乱码，可�
 
 ```bash
 npm install
-npm run dev        # 开发模式（改代码自动重载）
-npm run build      # 构建到 out/
-npm run dist       # 打包成单文件便携版 exe
-npm run dist:dir   # 只输出免安装目录，排查打包问题用
+npm run tauri       # Tauri 开发模式
+npm run tauri:build # 输出 src-tauri/target/release/craftdesk.exe
 ```
 
-打包产物在 `release/` 下。如果换了应用图标，记得同步生成标题栏用的那张：
+旧的 Electron 参考实现仍保留：
 
 ```bash
-python scripts/make-logo.py build/icon.png src/renderer/public/logo.png 256
+npm run dev
+npm run build
+npm run dist
+npm run dist:dir
+```
+
+Tauri 产物是 `src-tauri/target/release/craftdesk.exe`（约 6.80 MB）。如果换了应用图标，记得同步生成标题栏用的那张：
+
+```bash
+python scripts/make-logo.py src-tauri/icons/icon.png src/renderer/public/logo.png 256
 ```
 
 ## 测试
@@ -246,7 +283,8 @@ npm run app:test   # 起一个干净实例，用界面点着试（配置在 tmp/
 ## 技术说明
 
 每个功能背后的取舍、踩过的坑、以及验证到什么程度，都写在
-[docs/技术说明.md](docs/技术说明.md) 里。
+[docs/技术说明.md](docs/技术说明.md) 里。界面改版的细节见
+[docs/UI_PROMO_REFRESH.md](docs/UI_PROMO_REFRESH.md)。
 
 ## 已知限制
 

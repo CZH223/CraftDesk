@@ -17,7 +17,14 @@ import { TopologyView } from './views/TopologyView'
 import { SettingsView } from './views/SettingsView'
 import { RightPanel } from './panels/RightPanel'
 import { useStore, type ViewKey } from './store'
-import { DEFAULT_UI, clampWidth, fitWidths, uiStyle, type WidthKind } from './uiPrefs'
+import {
+  DEFAULT_UI,
+  clampThemeTransition,
+  clampWidth,
+  fitWidths,
+  uiStyle,
+  type WidthKind
+} from './uiPrefs'
 import type { LogLine } from '../../shared/types'
 
 export function App(): JSX.Element {
@@ -61,6 +68,38 @@ export function App(): JSX.Element {
       }
     : null
   const ui = uiStyle(effectiveSettings, backgroundUrl, viewport)
+
+  /*
+   * 亮暗切换时用一层旧主题底色淡出，避免整页硬切。
+   * 强调色变化由 CSS 注册属性 --accent 的 transition 处理，不需要遮罩。
+   */
+  const [themeFade, setThemeFade] = useState<{ color: string; ms: number } | null>(null)
+  const prevTheme = useRef<'dark' | 'light' | null>(null)
+  useEffect(() => {
+    if (!ready) {
+      prevTheme.current = null
+      return
+    }
+    if (!prevTheme.current) {
+      prevTheme.current = ui.theme
+      return
+    }
+    if (prevTheme.current === ui.theme) return
+    const from = prevTheme.current
+    prevTheme.current = ui.theme
+    const ms = clampThemeTransition(settings?.themeTransitionMs)
+    if (ms <= 0) {
+      setThemeFade(null)
+      return
+    }
+    setThemeFade({ color: from === 'light' ? '#eef3ec' : '#070a08', ms })
+    const timer = setTimeout(() => setThemeFade(null), ms)
+    return () => {
+      clearTimeout(timer)
+      // 时长在动画中途变化时，清掉可能残留的遮罩
+      setThemeFade(null)
+    }
+  }, [ready, ui.theme, settings?.themeTransitionMs])
 
   /** 当前实际显示的宽度（窗口不够宽时它会小于设置里的值） */
   const shownWidth = (kind: WidthKind): number => {
@@ -237,12 +276,23 @@ export function App(): JSX.Element {
   }
 
   return (
-    <div className={`app ${ui.hasBackground ? 'has-bg' : ''}`} style={ui.vars as React.CSSProperties}>
+    <div
+      className={`app ${ui.hasBackground ? 'has-bg' : ''} ${ui.theme === 'light' ? 'theme-light' : ''}`}
+      style={ui.vars as React.CSSProperties}
+    >
       {/* 背景图层：在内容下面，不参与布局，也不吃鼠标事件 */}
       {ui.background && (
         <div
           className="app-bg"
           style={{ backgroundImage: `url("${ui.background.image}")`, opacity: ui.background.opacity }}
+        />
+      )}
+
+      {themeFade && (
+        <div
+          key={`${themeFade.color}-${themeFade.ms}`}
+          className="theme-fade"
+          style={{ background: themeFade.color, '--theme-fade-ms': `${themeFade.ms}ms` } as React.CSSProperties}
         />
       )}
 
@@ -267,13 +317,17 @@ export function App(): JSX.Element {
           <Toolbar onAdd={() => setAddOpen(true)} />
 
           {view === 'dashboard' ? (
-            <DashboardView
-              onAdd={() => setAddOpen(true)}
-              onOpenServer={(id, v) => {
-                useStore.getState().select(id)
-                if (v) useStore.getState().setView(v as ViewKey)
-              }}
-            />
+            servers.length === 0 ? (
+              <EmptyState onAdd={() => setAddOpen(true)} />
+            ) : (
+              <DashboardView
+                onAdd={() => setAddOpen(true)}
+                onOpenServer={(id, v) => {
+                  useStore.getState().select(id)
+                  if (v) useStore.getState().setView(v as ViewKey)
+                }}
+              />
+            )
           ) : view === 'topology' ? (
             <TopologyView
               onOpenServer={(id, v) => {
@@ -331,7 +385,7 @@ function EmptyState({ onAdd }: { onAdd: () => void }): JSX.Element {
   return (
     <div className="empty">
       <div className="empty-logo">
-        <Icon name="pickaxe" size={34} style={{ color: 'var(--accent)' }} strokeWidth={1.5} />
+        <img src="./block.svg" width={52} height={52} alt="" draggable={false} />
       </div>
       <h1>今天想做点什么？</h1>
       <p>

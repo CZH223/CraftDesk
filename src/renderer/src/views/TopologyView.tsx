@@ -125,7 +125,7 @@ export function TopologyView({ onOpenServer }: { onOpenServer: (id: string, v: V
               代理端（玩家入口）
             </span>
             <span className="item">
-              <span className="swatch" style={{ borderColor: '#22c55e' }} />
+              <span className="swatch" style={{ borderColor: 'var(--accent)' }} />
               try 默认入口
             </span>
             <span className="item">
@@ -204,7 +204,7 @@ export function TopologyView({ onOpenServer }: { onOpenServer: (id: string, v: V
                       </span>
                     )}
                     {!p.isProxy && p.hasForwardingMod && (
-                      <span className={`tag ${p.forwardingOk === false ? 'red' : 'green'}`}>
+                      <span className={`tag ${p.forwardingOk === false ? 'red' : 'accent'}`}>
                         {p.forwardingOk === false ? '密钥不符' : '已转发'}
                       </span>
                     )}
@@ -348,7 +348,7 @@ function computeLayout(
       const midY = sy + (ey - sy) * 0.55
       edges.push({
         d: `M ${sx} ${sy} C ${sx} ${midY}, ${ex} ${midY}, ${ex} ${ey}`,
-        color: isTry ? '#22c55e' : b.managed ? '#3f3f46' : '#2f2f2f',
+        color: isTry ? 'var(--accent)' : b.managed ? '#3f3f46' : '#2f2f2f',
         isTry,
         dashed: !b.managed,
         dim: !b.managed,

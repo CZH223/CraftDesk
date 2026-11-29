@@ -1,10 +1,93 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { Icon } from '../components/Icon'
+import { Icon, type IconName } from '../components/Icon'
+import type { AppSettings } from '../../../shared/types'
 import { Field, MemoryRange, Switch } from '../components/ui'
 import { useStore } from '../store'
-import { DEFAULT_UI, WIDTH_LIMITS, clampWidth } from '../uiPrefs'
-import { requiredJavaMajor } from '../../../shared/javaHint'
+import {
+  DEFAULT_ACCENT,
+  DEFAULT_THEME_TRANSITION,
+  DEFAULT_UI,
+  THEME_PRESETS,
+  THEME_TRANSITION_LIMITS,
+  WIDTH_LIMITS,
+  clampAccent,
+  clampThemeTransition,
+  clampWidth
+} from '../uiPrefs'
+
+const OPEN_KEY = 'craftdesk.settings.open'
+
+function readOpen(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(OPEN_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, boolean>
+  } catch {
+    return {}
+  }
+}
+
+/** 可折叠的设置分区：标题 + 图标 + 说明，状态记在 localStorage */
+function SettingsSection({
+  id,
+  icon,
+  title,
+  desc,
+  defaultOpen = true,
+  children
+}: {
+  id: string
+  icon: IconName
+  title: string
+  desc: string
+  defaultOpen?: boolean
+  children: ReactNode
+}): JSX.Element {
+  const [open, setOpen] = useState(() => {
+    const stored = readOpen()[id]
+    return typeof stored === 'boolean' ? stored : defaultOpen
+  })
+  const toggle = (): void => {
+    setOpen((value) => {
+      const next = !value
+      try {
+        localStorage.setItem(OPEN_KEY, JSON.stringify({ ...readOpen(), [id]: next }))
+      } catch {
+        /* 无痕模式等场景忽略 */
+      }
+      return next
+    })
+  }
+  const bodyId = `settings-body-${id}`
+  return (
+    <section className={`settings-section ${open ? 'open' : ''}`}>
+      <h3 className="settings-section-h">
+        <button
+          type="button"
+          className="settings-section-head"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={toggle}
+        >
+          <span className="settings-section-icon">
+            <Icon name={icon} size={16} />
+          </span>
+          <span className="settings-section-text">
+            <b>{title}</b>
+            <small>{desc}</small>
+          </span>
+          <Icon name="chevron-down" size={16} className="settings-section-caret" />
+        </button>
+      </h3>
+      <div className="settings-section-body" id={bodyId}>
+        <div className="settings-section-inner">{children}</div>
+      </div>
+    </section>
+  )
+}
 
 export function SettingsView(): JSX.Element {
   const settings = useStore((s) => s.settings)
@@ -24,15 +107,48 @@ export function SettingsView(): JSX.Element {
    */
   const [defaultMemory, setDefaultMemory] = useState({ min: 1024, max: 4096 })
   const memorySaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingMemory = useRef({ min: 1024, max: 4096 })
+  const patchSeq = useRef(0)
+  const [transitionMs, setTransitionMs] = useState(DEFAULT_THEME_TRANSITION)
+  const transitionSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingTransition = useRef(DEFAULT_THEME_TRANSITION)
 
   useEffect(() => {
     if (!settings) return
-    setDefaultMemory({ min: settings.defaultMemoryMin, max: settings.defaultMemoryMax })
-  }, [settings?.defaultMemoryMin, settings?.defaultMemoryMax])
+    const value = { min: settings.defaultMemoryMin, max: settings.defaultMemoryMax }
+    setDefaultMemory(value)
+    pendingMemory.current = value
+    const ms = clampThemeTransition(settings.themeTransitionMs)
+    setTransitionMs(ms)
+    pendingTransition.current = ms
+  }, [
+    settings?.defaultMemoryMin,
+    settings?.defaultMemoryMax,
+    settings?.themeTransitionMs
+  ])
 
+  // 离开设置页时把还没落盘的滑条值补写一次，避免最后几百毫秒的改动丢失
   useEffect(() => {
     return () => {
-      if (memorySaveTimer.current) clearTimeout(memorySaveTimer.current)
+      if (memorySaveTimer.current) {
+        clearTimeout(memorySaveTimer.current)
+        memorySaveTimer.current = null
+        const value = pendingMemory.current
+        void window.api.settings
+          .patch({ defaultMemoryMin: value.min, defaultMemoryMax: value.max })
+          .then((res) => {
+            if (res.ok) useStore.setState({ settings: res.data! })
+          })
+      }
+      if (transitionSaveTimer.current) {
+        clearTimeout(transitionSaveTimer.current)
+        transitionSaveTimer.current = null
+        void window.api.settings
+          .patch({ themeTransitionMs: pendingTransition.current })
+          .then((res) => {
+            if (res.ok) useStore.setState({ settings: res.data! })
+          })
+      }
     }
   }, [])
   const [info, setInfo] = useState<{
@@ -51,7 +167,12 @@ export function SettingsView(): JSX.Element {
   } | null>(null)
 
   useEffect(() => {
-    void window.api.app.info().then((r) => r.ok && setInfo(r.data!))
+    void window.api.app
+      .info()
+      .then((r) => {
+        if (r.ok) setInfo(r.data!)
+      })
+      .catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -124,7 +245,7 @@ export function SettingsView(): JSX.Element {
       return
     }
     void patch({ backgroundImage: res.data })
-    toast(`背景已换成 ${res.data.split(/[\/]/).pop()}`, 'success')
+    toast(`背景已换成 ${res.data.split(/[\\/]/).pop()}`, 'success')
   }
 
   const resetAppearance = (): void => {
@@ -133,19 +254,38 @@ export function SettingsView(): JSX.Element {
       panelWidth: DEFAULT_UI.panelWidth,
       backgroundImage: '',
       backgroundOpacity: DEFAULT_UI.backgroundOpacity,
-      surfaceOpacity: DEFAULT_UI.surfaceOpacity
+      surfaceOpacity: DEFAULT_UI.surfaceOpacity,
+      theme: 'dark',
+      accentColor: DEFAULT_ACCENT,
+      themeTransitionMs: DEFAULT_THEME_TRANSITION
     })
     toast('外观已恢复默认', 'success')
   }
 
-  const patch = async (p: Record<string, unknown>): Promise<void> => {
+  const patch = async (p: Partial<AppSettings>): Promise<void> => {
+    const seq = ++patchSeq.current
     const res = await window.api.settings.patch(p)
-    if (res.ok) useStore.setState({ settings: res.data! })
-    else toast(res.error ?? '保存失败', 'error')
+    if (!res.ok) {
+      toast(res.error ?? '保存失败', 'error')
+      return
+    }
+    // 连续拖动滑条时，只让最新一次响应覆盖界面，避免旧响应把新值盖回去
+    if (seq === patchSeq.current) useStore.setState({ settings: res.data! })
+  }
+
+  const changeTransition = (value: number): void => {
+    setTransitionMs(value)
+    pendingTransition.current = value
+    if (transitionSaveTimer.current) clearTimeout(transitionSaveTimer.current)
+    transitionSaveTimer.current = setTimeout(() => {
+      transitionSaveTimer.current = null
+      void patch({ themeTransitionMs: value })
+    }, 250)
   }
 
   const changeDefaultMemory = (value: { min: number; max: number }): void => {
     setDefaultMemory(value)
+    pendingMemory.current = value
     if (memorySaveTimer.current) clearTimeout(memorySaveTimer.current)
     memorySaveTimer.current = setTimeout(() => {
       memorySaveTimer.current = null
@@ -168,15 +308,83 @@ export function SettingsView(): JSX.Element {
   }
 
   return (
-    <div className="dash">
+    <div className="dash settings-page">
       <div className="form">
         {/*
           个性化放在最前面：改完立刻能看见效果，不用往下翻。
           所有改动都是即时生效的（patch 之后整棵树的 CSS 变量就变了），
           这里的控件只负责写值。
         */}
-        <div className="form-section">
-          <h3>个性化</h3>
+        <SettingsSection id="appearance" icon="image" title="外观与个性化" desc="主题、强调色、窗口宽度与背景" defaultOpen>
+
+          <Field label="主题模式" hint="暗色 / 亮色">
+            <div className="seg-row">
+              {(['dark', 'light'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  className={`chip-btn ${settings.theme === mode ? 'active' : ''}`}
+                  onClick={() => void patch({ theme: mode })}
+                >
+                  <Icon name={mode === 'dark' ? 'moon' : 'sun'} size={14} />
+                  {mode === 'dark' ? '暗色' : '亮色'}
+                </button>
+              ))}
+            </div>
+          </Field>
+
+          <Field label="内置主题" hint="同时切换模式与强调色">
+            <div className="theme-presets">
+              {THEME_PRESETS.map((preset) => {
+                const active =
+                  settings.theme === preset.mode &&
+                  clampAccent(settings.accentColor) === preset.accent
+                return (
+                  <button
+                    key={preset.id}
+                    className={`theme-preset ${active ? 'active' : ''}`}
+                    onClick={() =>
+                      void patch({ theme: preset.mode, accentColor: preset.accent })
+                    }
+                  >
+                    <span className="theme-preset-dot" style={{ background: preset.accent }} />
+                    <span>{preset.name}</span>
+                    <Icon name={preset.mode === 'dark' ? 'moon' : 'sun'} size={12} />
+                  </button>
+                )
+              })}
+            </div>
+          </Field>
+
+          <Field label="强调色" hint="高亮、按钮和选中态">
+            <input
+              className="accent-color"
+              type="color"
+              value={clampAccent(settings.accentColor)}
+              aria-label="自定义强调色"
+              onChange={(e) => void patch({ accentColor: e.target.value })}
+            />
+            <span className="hint mono-hint">{clampAccent(settings.accentColor)}</span>
+          </Field>
+
+          <Field
+            label="主题切换动画"
+            hint={`${THEME_TRANSITION_LIMITS.min} ~ ${THEME_TRANSITION_LIMITS.max} ms`}
+          >
+            <input
+              className="range"
+              type="range"
+              min={THEME_TRANSITION_LIMITS.min}
+              max={THEME_TRANSITION_LIMITS.max}
+              step={100}
+              value={transitionMs}
+              onChange={(e) =>
+                changeTransition(clampThemeTransition(Number(e.target.value)))
+              }
+            />
+            <span className="hint num-hint">
+              {transitionMs === 0 ? '关闭' : `${(transitionMs / 1000).toFixed(1)} s`}
+            </span>
+          </Field>
 
           <Field label="左侧列表宽度" hint={`${WIDTH_LIMITS.side.min} ~ ${WIDTH_LIMITS.side.max} px`}>
             <input
@@ -231,7 +439,7 @@ export function SettingsView(): JSX.Element {
             {settings.backgroundImage && (
               <>
                 <span className="hint ellipsis" title={settings.backgroundImage}>
-                  {settings.backgroundImage.split(/[\/]/).pop()}
+                  {settings.backgroundImage.split(/[\\/]/).pop()}
                 </span>
                 <button
                   className="btn sm ghost"
@@ -259,11 +467,11 @@ export function SettingsView(): JSX.Element {
             <span className="hint num-hint">{Math.round(settings.backgroundOpacity * 100)}%</span>
           </Field>
 
-          <Field label="界面不透明度" hint="越低越透">
+          <Field label="界面不透明度" hint="0% 时只剩背景图">
             <input
               className="range"
               type="range"
-              min={20}
+              min={0}
               max={100}
               step={1}
               value={Math.round(settings.surfaceOpacity * 100)}
@@ -291,10 +499,9 @@ export function SettingsView(): JSX.Element {
               恢复默认外观
             </button>
           </Field>
-        </div>
+        </SettingsSection>
 
-        <div className="form-section">
-          <h3>Java 运行环境</h3>
+        <SettingsSection id="java" icon="cpu" title="Java 运行环境" desc="默认 JDK 与已检测到的版本">
           <Field label="默认 Java" hint="新建服务器时默认使用这个">
             <select
               className="select"
@@ -321,16 +528,9 @@ export function SettingsView(): JSX.Element {
             <div style={{ marginTop: 8 }}>
               {javaList.map((j) => (
                 <div key={j.path} className="row">
-                  <span
-                    className="server-icon"
-                    style={{
-                      background: j.major >= 17 ? '#22c55e' : '#f59e0b',
-                      width: 30,
-                      height: 30,
-                      fontSize: 11
-                    }}
-                  >
-                    {j.major || '?'}
+                  <span className={`settings-env-badge ${j.major >= 17 ? 'ok' : 'warn'}`}>
+                    <Icon name="cpu" size={13} />
+                    <b>{j.major || '?'}</b>
                   </span>
                   <div className="row-main">
                     <div className="row-title">
@@ -340,19 +540,6 @@ export function SettingsView(): JSX.Element {
                     <div className="row-sub" title={j.path}>
                       {j.path}
                     </div>
-                  </div>
-                  <div className="row-actions">
-                    <button
-                      className="btn sm ghost"
-                      onClick={() =>
-                        toast(
-                          `1.20.5 及以上需要 Java ${requiredJavaMajor('1.21')}，1.17~1.20.4 需要 Java 17`,
-                          'info'
-                        )
-                      }
-                    >
-                      版本要求
-                    </button>
                   </div>
                 </div>
               ))}
@@ -364,14 +551,13 @@ export function SettingsView(): JSX.Element {
               没有找到 Java。请安装 JDK / JRE，或者手动指定 java.exe 的路径。
             </div>
           )}
-        </div>
+        </SettingsSection>
 
         {/*
           MCDReforged 是 Python 程序，不是 jar：能不能用取决于
           有没有 Python、够不够新、里面装了 mcdreforged 没。三件事分开说。
         */}
-        <div className="form-section">
-          <h3>Python / MCDReforged</h3>
+        <SettingsSection id="python" icon="package" title="Python / MCDReforged" desc="MCDR 托管的运行时">
           <Field label="默认 Python" hint="用 MCDReforged 托管服务器时默认使用这个">
             <select
               className="select"
@@ -402,15 +588,12 @@ export function SettingsView(): JSX.Element {
                 return (
                   <div key={p.path} className="row">
                     <span
-                      className="server-icon"
-                      style={{
-                        background: canRun ? '#22c55e' : p.suitable ? '#f59e0b' : '#6b7280',
-                        width: 30,
-                        height: 30,
-                        fontSize: 11
-                      }}
+                      className={`settings-env-badge ${canRun ? 'ok' : p.suitable ? 'warn' : 'muted'}`}
                     >
-                      {p.major}.{p.minor}
+                      <Icon name="package" size={13} />
+                      <b>
+                        {p.major}.{p.minor}
+                      </b>
                     </span>
                     <div className="row-main">
                       <div className="row-title">
@@ -457,10 +640,9 @@ export function SettingsView(): JSX.Element {
               只用原版 / Paper / Forge 这些服务端的话，不需要 Python。
             </div>
           )}
-        </div>
+        </SettingsSection>
 
-        <div className="form-section">
-          <h3>新建服务器的默认值</h3>
+        <SettingsSection id="defaults" icon="server" title="新建服务器默认值" desc="内存与 JVM 参数的初始值">
           <Field label="默认内存分配" hint="新建服务器时的起始值">
             <MemoryRange
               min={defaultMemory.min}
@@ -475,10 +657,9 @@ export function SettingsView(): JSX.Element {
               onChange={(e) => void patch({ defaultJvmArgs: e.target.value })}
             />
           </Field>
-        </div>
+        </SettingsSection>
 
-        <div className="form-section">
-          <h3>下载源</h3>
+        <SettingsSection id="sources" icon="download" title="下载源" desc="CurseForge 等站点的凭据">
           <Field label="CurseForge API Key" hint="留空则 CurseForge 源不可用">
             <input
               className="input"
@@ -503,10 +684,9 @@ export function SettingsView(): JSX.Element {
             <br />
             Modrinth 和 Hangar 不需要 Key，SpigotMC 用第三方 Spiget 接口。
           </div>
-        </div>
+        </SettingsSection>
 
-        <div className="form-section">
-          <h3>行为</h3>
+        <SettingsSection id="behavior" icon="sliders" title="行为" desc="退出策略与日志保留">
           <Field label="退出时自动停止所有服务器" hint="避免留下后台 Java 进程">
             <Switch
               checked={settings.stopOnExit}
@@ -521,13 +701,16 @@ export function SettingsView(): JSX.Element {
               max={50000}
               step={500}
               value={settings.maxLogLines}
-              onChange={(e) => void patch({ maxLogLines: Number(e.target.value) })}
+              onChange={(e) =>
+                void patch({
+                  maxLogLines: Math.min(50000, Math.max(500, Math.round(Number(e.target.value) || 500)))
+                })
+              }
             />
           </Field>
-        </div>
+        </SettingsSection>
 
-        <div className="form-section">
-          <h3>数据</h3>
+        <SettingsSection id="data" icon="folder" title="数据与维护" desc="配置文件位置与刷新">
           <Field label="服务器总数">
             <span className="hint">{servers.length} 个</span>
           </Field>
@@ -550,10 +733,9 @@ export function SettingsView(): JSX.Element {
               重新载入
             </button>
           </Field>
-        </div>
+        </SettingsSection>
 
-        <div className="form-section">
-          <h3>内存参考</h3>
+        <SettingsSection id="memory" icon="activity" title="内存参考" desc="按服务端类型估算内存">
           <div className="hint" style={{ lineHeight: 2 }}>
             原版服务端 2~4 GB 通常够用；装了 50 个插件建议 6 GB 以上；
             <br />
@@ -561,14 +743,13 @@ export function SettingsView(): JSX.Element {
             <br />
             建议最大内存不要超过物理内存的 70%，把余量留给系统和存档缓存。
           </div>
-        </div>
-        <div className="form-section">
-          <h3>运行环境</h3>
+        </SettingsSection>
+        <SettingsSection id="runtime" icon="monitor" title="运行环境" desc="版本、平台与配置位置">
           {info && (
             <div className="card" style={{ padding: '12px 14px' }}>
               <EnvRow k="CraftDesk 版本" v={info.version} />
-              <EnvRow k="Electron / Chromium" v={`${info.electron} / ${info.chrome}`} />
-              <EnvRow k="Node.js" v={info.node} />
+              <EnvRow k="应用运行时" v={`${info.electron} / ${info.chrome}`} />
+              <EnvRow k="主进程" v={info.node} />
               <EnvRow k="平台" v={info.platform} />
               <EnvRow
                 k="本次启动"
@@ -593,7 +774,7 @@ export function SettingsView(): JSX.Element {
             「本次启动」早于你最后一次改动的话，说明跑的还是旧实例——
             关掉窗口重开即可。
           </div>
-        </div>
+        </SettingsSection>
       </div>
     </div>
   )

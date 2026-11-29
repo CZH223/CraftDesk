@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from './Icon'
 import { useStore } from '../store'
 import type {
@@ -41,28 +41,22 @@ function pretty(id: string): string {
   return id.replace(/^.*:/, '').replace(/_/g, ' ')
 }
 
-function itemHue(id: string): number {
-  let h = 0
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0
-  return h % 360
-}
-
 function collectItemIds(item: PlayerItem, out: Set<string>): void {
   out.add(item.id)
   for (const child of item.container ?? []) collectItemIds(child, out)
 }
 
-/** 只取顶层物品：潜影盒里的东西等展开预览时再加载 */
-function collectTopIds(profile: PlayerProfile): string[] {
+/** 一次取齐背包 + 装备 + 末影箱 + 潜影盒里的物品，展开容器时不用再等 */
+function collectProfileIds(profile: PlayerProfile): string[] {
   const out = new Set<string>()
-  for (const item of profile.inventory) out.add(item.id)
-  for (const item of profile.armor) out.add(item.id)
-  for (const item of profile.enderItems) out.add(item.id)
-  if (profile.offhand) out.add(profile.offhand.id)
+  for (const item of profile.inventory) collectItemIds(item, out)
+  for (const item of profile.armor) collectItemIds(item, out)
+  for (const item of profile.enderItems) collectItemIds(item, out)
+  if (profile.offhand) collectItemIds(profile.offhand, out)
   return [...out]
 }
 
-function ItemCell({
+const ItemCell = memo(function ItemCell({
   item,
   icon,
   onClick
@@ -80,20 +74,15 @@ function ItemCell({
       type="button"
     >
       {icon ? (
-        <img src={icon} alt="" draggable={false} />
+        <img src={icon} alt="" draggable={false} decoding="async" />
       ) : (
-        <span
-          className="mpp-slot-fallback"
-          style={{ background: `hsl(${itemHue(item.id)} 38% 30%)` }}
-        >
-          {pretty(item.id).slice(0, 2)}
-        </span>
+        <span className="mpp-slot-fallback" />
       )}
       {item.count > 1 && <b className="mpp-slot-count">{item.count}</b>}
       {item.container?.length ? <i className="mpp-slot-box" /> : null}
     </button>
   )
-}
+})
 
 function ItemGrid({
   items,
@@ -183,7 +172,8 @@ export function MapPlayerPanel({
   const [roster, setRoster] = useState<PlayerRecord[]>([])
   const [rosterAvatars, setRosterAvatars] = useState<Record<string, string | null>>({})
   const requestSeq = useRef(0)
-  const requestedIcons = useRef(new Set<string>())
+  // id -> 下一次允许重试的时间戳；Infinity 表示已经拿到图标
+  const requestedIcons = useRef(new Map<string, number>())
   const uuidHints = useRef(new Map<string, string>())
   const avatarRequested = useRef(new Set<string>())
 
@@ -191,6 +181,7 @@ export function MapPlayerPanel({
     requestedIcons.current.clear()
     uuidHints.current.clear()
     avatarRequested.current.clear()
+    setIcons({})
     setRosterAvatars({})
     setRoster([])
   }, [server.id])
@@ -277,6 +268,58 @@ export function MapPlayerPanel({
     if (following !== 'off' && following !== 'auto') setSelected(following)
   }, [following])
 
+  /**
+   * 分批取图标。
+   *
+   * 后端一次请求里会把整批物品并发抓取；缺口存在时以前要等所有物品都网络
+   * 结束才一起渲染。这里按 8 个一批发 IPC，哪一批先回来就先点亮哪一批。
+   * 取不到的物品 60 秒后允许重试（真正不存在的物品后端有 miss 缓存，重试很便宜）。
+   */
+  const fetchIcons = useCallback(
+    async (ids: string[]): Promise<void> => {
+      const now = Date.now()
+      const need: string[] = []
+      for (const id of new Set(ids)) {
+        const seen = requestedIcons.current.get(id)
+        if (seen === undefined || (seen !== Infinity && now - seen > 60_000)) need.push(id)
+      }
+      if (!need.length) return
+      for (const id of need) requestedIcons.current.set(id, now)
+
+      const chunks: string[][] = []
+      for (let i = 0; i < need.length; i += 8) chunks.push(need.slice(i, i + 8))
+
+      const queue = [...chunks]
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          const chunk = queue.shift()
+          if (!chunk) return
+          try {
+            const res = await window.api.players.itemIcons(server.id, chunk)
+            if (!res.ok) {
+              for (const id of chunk) requestedIcons.current.delete(id)
+              continue
+            }
+            const data = res.data ?? {}
+            setIcons((prev) => ({ ...prev, ...data }))
+            for (const id of chunk) {
+              // 后端返回了这个 key 表示已给出结论（图标或确定不存在）；
+              // 没返回才是网络失败，60 秒后重试。
+              const permanent = Object.prototype.hasOwnProperty.call(data, id)
+              requestedIcons.current.set(id, permanent ? Infinity : Date.now())
+            }
+          } catch {
+            // IPC 本身失败时放开这批，下一次档案刷新再试
+            for (const id of chunk) requestedIcons.current.delete(id)
+          }
+        }
+      }
+      // 最多 3 批并发，避免一次刷新打出几十个 IPC / 网络请求
+      await Promise.all(Array.from({ length: Math.min(3, queue.length) }, () => worker()))
+    },
+    [server.id]
+  )
+
   const load = useCallback(
     async (name: string): Promise<void> => {
       const seq = ++requestSeq.current
@@ -292,23 +335,17 @@ export function MapPlayerPanel({
         }
         const data = res.data!
         setProfile(data)
-        // 档案（皮肤 / 正版 / 背包）先显示，图标在后台补，不阻塞面板
+        // 档案（皮肤 / 正版 / 背包）先显示，图标后台分批补，不阻塞面板
         setLoading(false)
-        const ids = collectTopIds(data).filter((id) => !requestedIcons.current.has(id))
-        if (ids.length) {
-          for (const id of ids) requestedIcons.current.add(id)
-          const iconRes = await window.api.players.itemIcons(server.id, ids)
-          // 图标与具体是哪次档案请求无关，即使 15 秒自动刷新换了 seq 也要应用；
-          // 否则第一次慢请求的结果会被下一次刷新丢掉，永远显示占位色块
-          if (iconRes.ok) setIcons((prev) => ({ ...prev, ...iconRes.data! }))
-        }
+        // 图标与具体是哪次档案请求无关，即使 15 秒自动刷新换了 seq 也要应用
+        void fetchIcons(collectProfileIds(data))
       } catch (err) {
         if (seq === requestSeq.current) setError((err as Error).message)
       } finally {
         if (seq === requestSeq.current) setLoading(false)
       }
     },
-    [server.id]
+    [server.id, fetchIcons]
   )
 
   useEffect(() => {
@@ -325,13 +362,8 @@ export function MapPlayerPanel({
     if (!expanded?.container?.length) return
     const ids = new Set<string>()
     for (const child of expanded.container) collectItemIds(child, ids)
-    const need = [...ids].filter((id) => !requestedIcons.current.has(id))
-    if (!need.length) return
-    for (const id of need) requestedIcons.current.add(id)
-    void window.api.players.itemIcons(server.id, need).then((res) => {
-      if (res.ok) setIcons((prev) => ({ ...prev, ...res.data! }))
-    })
-  }, [expanded, server.id])
+    void fetchIcons([...ids])
+  }, [expanded, fetchIcons])
 
   const select = (p: PanelPlayer): void => {
     setSelected(p.name)

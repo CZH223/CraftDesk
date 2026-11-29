@@ -13,7 +13,6 @@ import { MapPlayerPanel } from '../components/MapPlayerPanel'
 import { useStore } from '../store'
 import type {
   MapDimensionInfo,
-  MapOverview,
   MapPlayerPosition,
   MapRegionRef,
   ServerView,
@@ -24,8 +23,8 @@ import type {
  * 世界地图。
  *
  * 渲染全部走 <canvas>：拖动和缩放只重画一帧，不创建 / 移动上百个 DOM 节点。
- * 主进程把每个 region 渲染成 1:1 的 PNG，一次解析同时产出 1/2/3/4 倍降采样；
- * 这里按当前缩放挑一张画上去，图片只解码一次、缓存在内存里。
+ * 后端把每个 region 按 1 / 2 / 4 / 8 / 16 / 32 / 64 格每像素降采样成 PNG；
+ * 这里按当前缩放挑一档画上去，图片只解码一次、缓存在内存里。
  *
  * 平移 / 缩放期间不提交 React 状态：中心点与比例放在 ref 里，由
  * requestAnimationFrame 直接重画；每 90ms 才同步一次给状态，用来补加载新瓦片。
@@ -35,29 +34,31 @@ import type {
 const REGION = 512
 const MIN_SCALE = 0.0015
 const MAX_SCALE = 4
-const MAX_LOAD = 72
-const MAX_DRAW = 240
-const TILE_CACHE = 96
-/** 一个 region 在屏幕上小于这个像素数时，改画「一个 region 一个像素」的总览 */
-const OVERVIEW_PX = 10
+const MAX_LOAD = 1200
+const MAX_DRAW = 1200
 const MAX_DPR = 2
 const PLAYER_HEAD = 34
 
 type AvatarShape = 'circle' | 'square'
 
 const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
-const keyOf = (dim: string, r: MapRegionRef, step: number): string =>
-  `${dim}:${r.rx}:${r.rz}:${step}`
+const keyOf = (serverId: string, dim: string, r: MapRegionRef, step: number): string =>
+  `${serverId}:${dim}:${r.rx}:${r.rz}:${step}`
 
 /**
- * 缩放级别 → 瓦片分辨率。
- * 放大时 1 像素 1 格；缩小时按 2×2 / 3×3 / 4×4 格合并。
+ * 缩放级别 → 每像素代表多少格。
+ * 1 / 2 / 4 / 8 / 16 / 32 / 64，缩得越小自动往上一档。
  */
+const MAX_STEP = 64
 function stepForScale(scale: number): number {
-  if (scale >= 1) return 1
-  if (scale >= 1 / 2) return 2
-  if (scale >= 1 / 3) return 3
-  return 4
+  return Math.min(MAX_STEP, 2 ** Math.max(0, Math.ceil(Math.log2(1 / Math.max(scale, 0.000001)))))
+}
+
+/** 整个核心区域刚好放进视口时的缩放；也是允许的最小缩放 */
+function fitScaleFor(d: MapDimensionInfo, viewW: number, viewH: number): number {
+  const w = Math.max(1, d.coreBounds.maxX - d.coreBounds.minX)
+  const h = Math.max(1, d.coreBounds.maxZ - d.coreBounds.minZ)
+  return Math.min(2, Math.max(MIN_SCALE, Math.min((viewW - 48) / w, (viewH - 48) / h)))
 }
 
 interface Hover {
@@ -189,6 +190,31 @@ function drawPlayer(
   ctx.restore()
 }
 
+/** 把视口中心夹在地图范围内，避免拖出大片空白 */
+function clampCenter(
+  d: MapDimensionInfo,
+  x: number,
+  z: number,
+  scale: number,
+  viewW: number,
+  viewH: number
+): { x: number; z: number } {
+  const width = d.maxX - d.minX + 1
+  const height = d.maxZ - d.minZ + 1
+  const spanX = viewW / Math.max(scale, 0.000001)
+  const spanZ = viewH / Math.max(scale, 0.000001)
+  return {
+    x:
+      width <= spanX
+        ? (d.minX + d.maxX) / 2
+        : Math.min(d.maxX - spanX / 2, Math.max(d.minX + spanX / 2, x)),
+    z:
+      height <= spanZ
+        ? (d.minZ + d.maxZ) / 2
+        : Math.min(d.maxZ - spanZ / 2, Math.max(d.minZ + spanZ / 2, z))
+  }
+}
+
 export function MapView({ server }: { server: ServerView }): JSX.Element {
   const viewRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -206,8 +232,6 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   const [allPlayers, setAllPlayers] = useState<MapPlayerPosition[]>([])
   const [playerAvatars, setPlayerAvatars] = useState<Record<string, string | null>>({})
   const [rconAsk, setRconAsk] = useState(false)
-  const [overviews, setOverviews] = useState<Record<string, MapOverview>>({})
-  const [overviewBusy, setOverviewBusy] = useState(false)
   const [jumpX, setJumpX] = useState('')
   const [jumpZ, setJumpZ] = useState('')
   const [follow, setFollow] = useState('off')
@@ -222,11 +246,11 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   })
   const toast = useStore((s) => s.toast)
 
-  const overviewTried = useRef(new Set<string>())
+  const autoFit = useRef(true)
+  const infoSeq = useRef(0)
   const loadingRef = useRef(new Set<string>())
   const failedRef = useRef(new Set<string>())
   const visibleKeysRef = useRef(new Set<string>())
-  const activeRef = useRef(0)
   const aliveRef = useRef(true)
   const dragRef = useRef<{ sx: number; sy: number; cx: number; cz: number; scale: number } | null>(
     null
@@ -245,7 +269,6 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   const tileImages = useRef(new Map<string, HTMLImageElement>())
   const loadedRef = useRef(new Set<string>())
   const avatarImages = useRef(new Map<string, HTMLImageElement>())
-  const overviewImages = useRef(new Map<string, HTMLImageElement>())
 
   const drawRef = useRef<() => void>(() => {})
   const rafRef = useRef(0)
@@ -274,6 +297,10 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
     () => allPlayers.filter((p) => p.dimension === dimId),
     [allPlayers, dimId]
   )
+  const minScale = useMemo(
+    () => (dim ? fitScaleFor(dim, size.w, size.h) : MIN_SCALE),
+    [dim, size.w, size.h]
+  )
 
   useEffect(() => {
     aliveRef.current = true
@@ -293,23 +320,76 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
     scheduleDraw()
   }, [avatarShape, scheduleDraw])
 
-  const applyView = useCallback(
-    (x: number, z: number, nextScale = scaleRef.current): void => {
-      centerRef.current = { x, z }
+  const applyViewFor = useCallback(
+    (d: MapDimensionInfo, x: number, z: number, nextScale: number): void => {
+      const c = clampCenter(d, x, z, nextScale, size.w, size.h)
+      centerRef.current = c
       scaleRef.current = nextScale
-      setCenter({ x, z })
+      setCenter(c)
       setScale(nextScale)
       scheduleDraw()
     },
-    [scheduleDraw]
+    [scheduleDraw, size.w, size.h]
   )
+
+  const applyView = useCallback(
+    (x: number, z: number, nextScale = scaleRef.current): void => {
+      if (!dim) {
+        centerRef.current = { x, z }
+        scaleRef.current = nextScale
+        setCenter({ x, z })
+        setScale(nextScale)
+        scheduleDraw()
+        return
+      }
+      applyViewFor(dim, x, z, nextScale)
+    },
+    [applyViewFor, dim, scheduleDraw]
+  )
+
+  /** 让核心区域填满视口，并让镜头对准它的中心 */
+  const fitDimension = useCallback(
+    (d: MapDimensionInfo): void => {
+      const b = d.coreBounds
+      applyViewFor(
+        d,
+        (b.minX + b.maxX) / 2,
+        (b.minZ + b.maxZ) / 2,
+        fitScaleFor(d, size.w, size.h)
+      )
+    },
+    [applyViewFor, size.w, size.h]
+  )
+
+  // loadInfo 不直接依赖 fitDimension，避免窗口尺寸变化时清空缓存并重新读世界
+  const fitRef = useRef<(d: MapDimensionInfo) => void>(() => {})
+  fitRef.current = fitDimension
+
+  // 首次打开 / 换维度 / 窗口尺寸变化时自动适应；用户动手后不再抢镜头
+  useEffect(() => {
+    if (autoFit.current && dim) fitDimension(dim)
+  }, [dim, fitDimension])
 
   const loadInfo = useCallback(
     async (refresh = false): Promise<void> => {
+      const seq = ++infoSeq.current
+      // 先清掉上一台服务器的地图，异步切服时不会短暂串图
       setLoading(true)
       setError('')
+      setInfo(null)
+      tileImages.current.clear()
+      loadedRef.current.clear()
+      failedRef.current.clear()
+      loadingRef.current.clear()
+      animRef.current = null
+      setFailed(new Set())
+      setPending(0)
+      setAllPlayers([])
+      setPlayerAvatars({})
       if (refresh) await window.api.map.clear(server.id)
+      if (seq !== infoSeq.current) return
       const res = await window.api.map.info(server.id)
+      if (seq !== infoSeq.current) return
       setLoading(false)
       if (!res.ok) {
         setError(res.error ?? '读取世界存档失败')
@@ -317,28 +397,16 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
       }
       const data = res.data!
       setInfo(data)
-      tileImages.current.clear()
-      loadedRef.current.clear()
-      failedRef.current.clear()
-      loadingRef.current.clear()
-      overviewImages.current.clear()
-      animRef.current = null
-      setFailed(new Set())
-      setOverviews({})
-      setPending(0)
-      setAllPlayers([])
-      setPlayerAvatars({})
-      overviewTried.current.clear()
       if (data.exists) {
         const first = data.dimensions.find((d) => d.id === 'overworld') ?? data.dimensions[0]
+        autoFit.current = true
         setDimId(first.id)
-        const spawn = data.spawn ?? { x: 0, z: 0 }
-        applyView(spawn.x, spawn.z, 1)
+        fitRef.current(first)
         setHover(null)
         setFollow('off')
       }
     },
-    [server.id, applyView]
+    [server.id]
   )
 
   useEffect(() => {
@@ -363,7 +431,6 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   }, [info, dimId])
 
   const step = stepForScale(scale)
-  const overviewMode = Boolean(dim) && REGION * scale < OVERVIEW_PX
 
   // 视口里能看到的方块范围（用于按需加载；绘制时用 ref 再算一次）
   const left = center.x - size.w / 2 / scale
@@ -372,17 +439,17 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   const bottom = center.z + size.h / 2 / scale
 
   const visible = useMemo(() => {
-    if (!dim) return [] as (MapRegionRef & { w: number })[]
-    const out: (MapRegionRef & { w: number })[] = []
+    if (!dim) return [] as (MapRegionRef & { distSq: number })[]
+    const out: (MapRegionRef & { distSq: number })[] = []
     for (const r of dim.regions) {
       const x0 = r.rx * REGION
       const z0 = r.rz * REGION
       if (x0 + REGION < left || x0 > right || z0 + REGION < top || z0 > bottom) continue
       const dx = x0 + REGION / 2 - center.x
       const dz = z0 + REGION / 2 - center.z
-      out.push({ ...r, w: dx * dx + dz * dz })
+      out.push({ ...r, distSq: dx * dx + dz * dz })
     }
-    out.sort((a, b) => a.w - b.w)
+    out.sort((a, b) => a.distSq - b.distSq)
     return out
   }, [dim, left, right, top, bottom, center.x, center.z])
 
@@ -390,7 +457,21 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   const draw = useCallback((): void => {
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
-    if (!canvas || !ctx || !dim) return
+    if (!canvas || !ctx) return
+
+    // 切服务器时 info 会先清空：把上一台服务器的图立即擦掉，避免短暂串图
+    if (!dim) {
+      const dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1)
+      const w = Math.max(1, size.w)
+      const h = Math.max(1, size.h)
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr)
+        canvas.height = Math.round(h * dpr)
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, w, h)
+      return
+    }
 
     // 跟随玩家时做缓动；每帧更新 ref，不触发 React 渲染
     const anim = animRef.current
@@ -427,40 +508,23 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
     const viewTop = c.z - h / 2 / s
     layoutRef.current = { left: viewLeft, top: viewTop }
 
-    const overview = REGION * s < OVERVIEW_PX
-    if (overview) {
-      const ov = overviews[dim.id]
-      const img = overviewImages.current.get(dim.id)
-      if (ov && img?.complete && img.naturalWidth) {
-        ctx.imageSmoothingEnabled = false
-        ctx.drawImage(
-          img,
-          (ov.minX - viewLeft) * s,
-          (ov.minZ - viewTop) * s,
-          (ov.maxX - ov.minX + 1) * s,
-          (ov.maxZ - ov.minZ + 1) * s
-        )
-      }
-    } else {
-      const drawStep = stepForScale(s)
-      const px = REGION * s
-      // 瓦片本身已经降采样过，放大时不要再平滑；缩小时平滑一点更自然
-      ctx.imageSmoothingEnabled = s < 1
-      let drawn = 0
-      for (const r of dim.regions) {
-        const x = (r.rx * REGION - viewLeft) * s
-        const z = (r.rz * REGION - viewTop) * s
-        if (x + px < 0 || z + px < 0 || x > w || z > h) continue
-        if (drawn++ >= MAX_DRAW) break
-        const img = tileImages.current.get(keyOf(dim.id, r, drawStep))
-        if (img?.complete && img.naturalWidth) {
-          // 瓦片里 alpha = 0 的格子就是虚空 / 没有地表，保持透明，
-          // 不要用总览色或占位色盖住它
-          ctx.drawImage(img, x, z, px, px)
-        } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.028)'
-          ctx.fillRect(x + 0.5, z + 0.5, px - 1, px - 1)
-        }
+    const drawStep = stepForScale(s)
+    const px = REGION * s
+    // 瓦片本身已经降采样过，放大时不要再平滑；缩小时平滑一点更自然
+    ctx.imageSmoothingEnabled = s < 1
+    let drawn = 0
+    for (const r of dim.regions) {
+      const x = (r.rx * REGION - viewLeft) * s
+      const z = (r.rz * REGION - viewTop) * s
+      if (x + px < 0 || z + px < 0 || x > w || z > h) continue
+      if (drawn++ >= MAX_DRAW) break
+      const img = tileImages.current.get(keyOf(server.id, dim.id, r, drawStep))
+      if (img?.complete && img.naturalWidth) {
+        // 瓦片里 alpha = 0 的格子就是虚空 / 没有地表，保持透明
+        ctx.drawImage(img, x, z, px, px)
+      } else {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.028)'
+        ctx.fillRect(x + 0.5, z + 0.5, px - 1, px - 1)
       }
     }
 
@@ -480,8 +544,8 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
     }
   }, [
     dim,
+    server.id,
     size,
-    overviews,
     allPlayers,
     playerAvatars,
     avatarShape,
@@ -536,19 +600,21 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
 
   // ---------------------------------------------------------------- 瓦片加载
   useEffect(() => {
-    if (!dim || overviewMode || !visible.length) return
-    visibleKeysRef.current = new Set(visible.map((r) => keyOf(dim.id, r, step)))
+    if (!dim || !visible.length) return
+    visibleKeysRef.current = new Set(visible.map((r) => keyOf(server.id, dim.id, r, step)))
 
     const needed = visible
       .slice(0, MAX_LOAD)
       .filter((r) => {
-        const k = keyOf(dim.id, r, step)
+        const k = keyOf(server.id, dim.id, r, step)
         return !loadedRef.current.has(k) && !loadingRef.current.has(k) && !failedRef.current.has(k)
       })
     if (!needed.length) return
 
+    // 解码后的瓦片按 step² 缩小：1:1 约 1 MB，8×8 以上只有几十 KB
+    const cacheBudget = step === 1 ? 48 : step === 2 ? 160 : step === 4 ? 320 : 520
     const evict = (): void => {
-      while (tileImages.current.size > TILE_CACHE) {
+      while (tileImages.current.size > cacheBudget) {
         let victim = ''
         for (const key of tileImages.current.keys()) {
           if (!visibleKeysRef.current.has(key)) {
@@ -562,7 +628,9 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
       }
     }
 
+    let alive = true
     const install = (key: string, url: string): void => {
+      if (!alive) return
       loadedRef.current.add(key)
       const img = new Image()
       img.decoding = 'async'
@@ -583,19 +651,16 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
     const worker = async (): Promise<void> => {
       while (index < needed.length) {
         if (!aliveRef.current) return
-        // 与主进程的 4 个 worker 对齐；多出来的 worker 退出，等下一轮状态更新再继续
-        if (activeRef.current >= 4) return
         const r = needed[index++]
-        const k = keyOf(dim.id, r, step)
+        const k = keyOf(server.id, dim.id, r, step)
         loadingRef.current.add(k)
-        activeRef.current++
         setPending((p) => p + 1)
-        const res = await window.api.map.tile(server.id, dim.id, r.rx, r.rz, step)
+        const res = await window.api.map.tile(server.id, dim.id, r.rx, r.rz, step).catch(() => null)
         loadingRef.current.delete(k)
-        activeRef.current--
-        if (!aliveRef.current) return
-        setPending((p) => Math.max(0, p - 1))
-        if (res.ok && res.data) {
+        // 无论这一轮是否已失效，都要归还自己占用的计数
+        if (aliveRef.current) setPending((p) => Math.max(0, p - 1))
+        if (!alive || !aliveRef.current) return
+        if (res?.ok && res.data) {
           install(k, res.data.png)
         } else {
           failedRef.current.add(k)
@@ -604,34 +669,10 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
       }
     }
     void Promise.all([worker(), worker(), worker(), worker()])
-  }, [dim, visible, server.id, step, overviewMode, scheduleDraw])
-
-  // ---------------------------------------------------------------- 缩到最小时的总览
-  useEffect(() => {
-    if (!dim || !overviewMode) return
-    if (overviews[dim.id] || overviewTried.current.has(dim.id)) return
-    overviewTried.current.add(dim.id)
-    setOverviewBusy(true)
-    void window.api.map.overview(server.id, dim.id).then((res) => {
-      setOverviewBusy(false)
-      if (!res.ok) {
-        toast(res.error ?? '生成区域总览失败', 'error')
-        return
-      }
-      setOverviews((prev) => ({ ...prev, [dim.id]: res.data! }))
-    })
-  }, [dim, overviewMode, overviews, server.id, toast])
-
-  useEffect(() => {
-    for (const [id, ov] of Object.entries(overviews)) {
-      if (overviewImages.current.has(id)) continue
-      const img = new Image()
-      img.onload = () => scheduleDraw()
-      img.src = ov.png
-      overviewImages.current.set(id, img)
+    return () => {
+      alive = false
     }
-    scheduleDraw()
-  }, [overviews, scheduleDraw])
+  }, [dim, visible, server.id, step, scheduleDraw])
 
   // 头像图片只在第一次出现时解码
   useEffect(() => {
@@ -664,13 +705,28 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
       const res = await window.api.map.players(server.id)
       if (!alive || !res.ok) return
       const all = res.data ?? []
-      setAllPlayers(all)
+      // 位置没变化时不要替换数组：否则每 4 秒都会重建 draw 回调并整张重绘，
+      // 看起来像地图在抽一下。
+      setAllPlayers((prev) => {
+        // 服务端返回的顺序可能每次不同；按名字排序后比较内容
+        const a = [...prev].sort((x, y) => x.name.localeCompare(y.name))
+        const b = [...all].sort((x, y) => x.name.localeCompare(y.name))
+        return JSON.stringify(a) === JSON.stringify(b) ? prev : all
+      })
       if (!all.length) return
       const av = await window.api.players.avatars(
         server.id,
         all.map((p) => ({ name: p.name, uuid: p.uuid }))
       )
-      if (alive && av.ok) setPlayerAvatars((prev) => ({ ...prev, ...av.data! }))
+      if (alive && av.ok) {
+        setPlayerAvatars((prev) => {
+          let changed = false
+          for (const [name, url] of Object.entries(av.data!)) {
+            if (prev[name] !== url) changed = true
+          }
+          return changed ? { ...prev, ...av.data! } : prev
+        })
+      }
     }
 
     void tick()
@@ -710,6 +766,7 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return
     if (follow !== 'off') setFollow('off')
+    autoFit.current = false
     animRef.current = null
     dragRef.current = {
       sx: e.clientX,
@@ -726,10 +783,19 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
     const d = dragRef.current
     if (d) {
-      const c = {
-        x: d.cx - (e.clientX - d.sx) / d.scale,
-        z: d.cz - (e.clientY - d.sy) / d.scale
-      }
+      const c = dim
+        ? clampCenter(
+            dim,
+            d.cx - (e.clientX - d.sx) / d.scale,
+            d.cz - (e.clientY - d.sy) / d.scale,
+            d.scale,
+            size.w,
+            size.h
+          )
+        : {
+            x: d.cx - (e.clientX - d.sx) / d.scale,
+            z: d.cz - (e.clientY - d.sy) / d.scale
+          }
       centerRef.current = c
       scheduleDraw()
       const now = performance.now()
@@ -772,12 +838,14 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
       const c0 = centerRef.current
       const bx = c0.x + (mx - rect.width / 2) / s0
       const bz = c0.z + (my - rect.height / 2) / s0
-      const next = clamp(s0 * Math.exp(-e.deltaY * 0.0015), MIN_SCALE, MAX_SCALE)
+      const next = clamp(s0 * Math.exp(-e.deltaY * 0.0015), minScale, MAX_SCALE)
       if (Math.abs(next - s0) / s0 < 0.0005) return
-      const c = {
+      autoFit.current = false
+      const raw = {
         x: bx - (mx - rect.width / 2) / next,
         z: bz - (my - rect.height / 2) / next
       }
+      const c = dim ? clampCenter(dim, raw.x, raw.z, next, rect.width, rect.height) : raw
       scaleRef.current = next
       centerRef.current = c
       scheduleDraw()
@@ -790,17 +858,24 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
     }
     el.addEventListener('wheel', handler, { passive: false })
     return () => el.removeEventListener('wheel', handler)
-  }, [scheduleDraw])
+  }, [scheduleDraw, dim, minScale])
 
   const zoomAtCenter = (factor: number): void => {
-    const next = clamp(scaleRef.current * factor, MIN_SCALE, MAX_SCALE)
+    autoFit.current = false
+    const next = clamp(scaleRef.current * factor, minScale, MAX_SCALE)
     scaleRef.current = next
+    if (dim) {
+      const c = clampCenter(dim, centerRef.current.x, centerRef.current.z, next, size.w, size.h)
+      centerRef.current = c
+      setCenter(c)
+    }
     setScale(next)
     scheduleDraw()
   }
 
   /** 坐标跳转：把视口中心移到指定方块坐标 */
   const jumpTo = (): void => {
+    autoFit.current = false
     const x = Number(jumpX.trim())
     const z = Number(jumpZ.trim())
     if (!Number.isFinite(x) || !Number.isFinite(z)) {
@@ -814,18 +889,15 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
 
   const fit = (): void => {
     if (!dim) return
-    const b = dim.coreBounds
-    const w = Math.max(1, b.maxX - b.minX)
-    const h = Math.max(1, b.maxZ - b.minZ)
-    const next = clamp(Math.min((size.w - 48) / w, (size.h - 48) / h), MIN_SCALE, 1)
-    applyView((b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, next)
+    autoFit.current = true
+    fitDimension(dim)
   }
 
-  const zoomLabel = overviewMode
-    ? '1 px = 1 区域'
-    : step === 1
+  const perPixel = 1 / Math.max(scale, 0.000001)
+  const zoomLabel =
+    step === 1
       ? `${scale.toFixed(1)}× · 1 px = 1 格`
-      : `1 px ≈ ${step}×${step} 格`
+      : `1 px ≈ ${perPixel >= 10 ? Math.round(perPixel) : perPixel.toFixed(1)} 格 · ${step}× 采样`
 
   return (
     <div className="map-page">
@@ -837,7 +909,9 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
               className={`chip-btn ${d.id === dimId ? 'active' : ''}`}
               onClick={() => {
                 setFollow('off')
+                autoFit.current = true
                 setDimId(d.id)
+                fitDimension(d)
                 setHover(null)
               }}
             >
@@ -969,6 +1043,7 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
             title="回到世界出生点，1 像素 = 1 方块"
             onClick={() => {
               setFollow('off')
+              autoFit.current = false
               applyView(info?.spawn?.x ?? 0, info?.spawn?.z ?? 0, 1)
             }}
           >
@@ -1033,25 +1108,7 @@ export function MapView({ server }: { server: ServerView }): JSX.Element {
           <>
             <canvas ref={canvasRef} className="map-canvas" aria-label="世界地图" />
 
-            {overviewMode && !overviews[dim.id] && (
-              <div className="map-overview-state">
-                {overviewBusy ? (
-                  <>
-                    <span className="spin small" />
-                    正在生成区域总览…
-                  </>
-                ) : (
-                  '这个缩放下没有可显示的区域'
-                )}
-              </div>
-            )}
 
-            {!overviewMode && visible.length > MAX_DRAW && (
-              <div className="map-note">
-                这个缩放级别下能看到 {visible.length} 个区域，只绘制最近的 {MAX_DRAW} 个；
-                放大后会显示更多细节。
-              </div>
-            )}
             <div className="map-compass" title="上方为北">
               <span>北</span>
               <span className="map-arrow">↑</span>

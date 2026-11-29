@@ -40,6 +40,16 @@ export function ServerAvatar({
     )
   }
 
+  // 默认图标：视频里的草方块。用户自己选过颜色时仍按颜色显示缩写，
+  // 只有「没换过颜色」的服务器才走新默认图标。
+  if (spec.kind === 'initials' && !server.color) {
+    return (
+      <span className={`server-icon server-icon-block ${className}`} style={base} aria-hidden>
+        <img src="./block.svg" alt="" draggable={false} />
+      </span>
+    )
+  }
+
   const isText = spec.kind === 'text'
   return (
     <span

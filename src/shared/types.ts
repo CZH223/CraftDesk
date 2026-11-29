@@ -318,28 +318,9 @@ export interface MapExportProgress {
   label: string
 }
 
-export interface MapTileResult {
-  /** data:image/png;base64,... */
-  png: string
-  /** 这一块渲染用了多久（缓存命中时为 0） */
-  ms: number
-  cached: boolean
-  /** 有地表数据的格子数 */
-  explored: number
-  /** 每个像素代表多少个方块（1 / 2 / 3 / 4） */
-  step: number
-  /** 图片边长像素，等于 512 / step */
-  size: number
-}
-
-/**
- * 缩到最小时的地图：每个 region 文件（.mca）只画一个像素，
- * 用来一眼看清整个世界由哪些区域组成。
- */
+/** Electron 参考实现仍保留的总览类型；Tauri 版已移除总览功能。 */
 export interface MapOverview {
-  /** data:image/png;base64,... */
   png: string
-  /** 覆盖的方块范围 */
   minX: number
   maxX: number
   minZ: number
@@ -350,6 +331,20 @@ export interface MapOverview {
   rows: number
   ms: number
   cached: boolean
+}
+
+export interface MapTileResult {
+  /** data:image/png;base64,... */
+  png: string
+  /** 这一块渲染用了多久（缓存命中时为 0） */
+  ms: number
+  cached: boolean
+  /** 有地表数据的格子数 */
+  explored: number
+  /** 每个像素代表多少个方块（1–64，2 的幂） */
+  step: number
+  /** 图片边长像素，等于 512 / step */
+  size: number
 }
 
 export interface PlayerRecord {
@@ -401,6 +396,8 @@ export interface PluginInfo {
   dependencies: string[]
   /** 所在目录（相对根目录），用于分组显示 */
   group: string
+  /** 从 jar 里读出的图标（data URL）；没有图标时为空 */
+  icon?: string
   /** jar 内声明的加载器（Fabric / Forge / NeoForge / Bukkit…） */
   loaders: ExtensionLoader[]
   /**
@@ -559,7 +556,12 @@ export interface AppSettings {
   maxLogLines: number
   /** CurseForge 官方 API 必须要 key，用户自己去 console.curseforge.com 申请 */
   curseforgeApiKey: string
-  theme: 'dark'
+  /** 暗色 / 亮色模式 */
+  theme: 'dark' | 'light'
+  /** 强调色（#rrggbb），所有高亮、按钮和选中态都用它 */
+  accentColor: string
+  /** 主题 / 强调色渐变时长，毫秒 */
+  themeTransitionMs: number
 
   // ---- 界面尺寸（拖动分栏线或在这里精确设置）----
   /** 左侧服务器列表宽度，px */
@@ -653,6 +655,12 @@ export interface VelocityServerEntry {
   port: number
 }
 
+/** [forced-hosts]：玩家用这个域名连进来时，固定转发到这些后端 */
+export interface ProxyForcedHost {
+  host: string
+  targets: string[]
+}
+
 export interface VelocityFile {
   path: string
   exists: boolean
@@ -661,6 +669,7 @@ export interface VelocityFile {
   fields: TomlField[]
   servers: VelocityServerEntry[]
   tryList: string[]
+  forcedHosts: ProxyForcedHost[]
   /** forwarding.secret 的内容 */
   secret: string | null
   secretFile: string
@@ -942,6 +951,8 @@ export interface RegistryHit {
   installable: boolean
   /** 不能装的原因，会显示在按钮的提示里 */
   blockedReason?: string
+  /** Modrinth 的 project_type；插件必须进 plugins/，不能按当前筛选猜 */
+  projectType?: 'mod' | 'plugin'
 }
 
 /** 星图里「下载已选 / 补齐全缺失」时，让主进程去查最新适配版本 */

@@ -61,6 +61,7 @@ export function Toolbar({ onAdd }: { onAdd: () => void }): JSX.Element {
   const togglePanel = useStore((s) => s.togglePanel)
   const panelOpen = useStore((s) => s.panelOpen)
   const setView = useStore((s) => s.setView)
+  const view = useStore((s) => s.view)
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [iconOpen, setIconOpen] = useState(false)
@@ -245,7 +246,7 @@ export function Toolbar({ onAdd }: { onAdd: () => void }): JSX.Element {
 
       <div className="toolbar-spacer" />
 
-      {rt && rt.status !== 'stopped' && (
+      {view !== 'console' && rt && rt.status !== 'stopped' && (
         <>
           <span className="stat-pill">
             <span className={`dot ${rt.status}`} />
@@ -269,7 +270,9 @@ export function Toolbar({ onAdd }: { onAdd: () => void }): JSX.Element {
         <Icon name="panel" size={17} />
       </button>
 
-      {running ? (
+      {view === 'console' ? (
+        running ? <span className="live-pill">LIVE</span> : null
+      ) : running ? (
         <>
           <button className="btn" disabled={busy} onClick={() => void doRestart()}>
             <Icon name="restart" size={14} />

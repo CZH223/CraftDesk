@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
+import { ServerAvatar } from '../components/ServerAvatar'
 import { useStore } from '../store'
-import { formatBytes, formatDuration, formatClock, statusLabel } from '../utils'
+import { formatBytes, formatDuration, formatClock, kindLabel, statusLabel } from '../utils'
 import type { LogLine, ServerView } from '../../../shared/types'
 
 const QUICK_COMMANDS = [
@@ -19,12 +20,14 @@ export function ConsoleView({ server }: { server: ServerView }): JSX.Element {
   const toast = useStore((s) => s.toast)
   const pushLogs = useStore((s) => s.pushLogs)
   const topology = useStore((s) => s.topology)
+  const refresh = useStore((s) => s.refresh)
 
   const [input, setInput] = useState('')
   const [filter, setFilter] = useState('')
   const [autoScroll, setAutoScroll] = useState(true)
   const [tick, setTick] = useState(0)
   const [showErrorsOnly, setShowErrorsOnly] = useState(false)
+  const [busy, setBusy] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -113,102 +116,162 @@ export function ConsoleView({ server }: { server: ServerView }): JSX.Element {
     }
   }
 
+  const togglePower = async (): Promise<void> => {
+    setBusy(true)
+    const res = running
+      ? await window.api.server.stop(server.id)
+      : await window.api.server.start(server.id)
+    setBusy(false)
+    if (!res.ok) toast(res.error ?? '操作失败', 'error')
+    else if (!running) toast(`正在启动 ${server.name}`, 'success')
+    void refresh()
+  }
+
+  const restart = async (): Promise<void> => {
+    setBusy(true)
+    const res = await window.api.server.restart(server.id)
+    setBusy(false)
+    if (!res.ok) toast(res.error ?? '重启失败', 'error')
+    else toast(`${server.name} 已重启`, 'success')
+    void refresh()
+  }
+
   return (
     <div className="console">
-      <div className="console-toolbar">
+      <div className="console-summary">
+        <ServerAvatar server={server} size={42} className="srv-avatar" />
+        <div className="console-summary-main">
+          <div className="console-summary-name">
+            {server.name}
+            <span className="srv-version">
+              {kindLabel(server.kind)}
+              {server.mcVersion ? ` ${server.mcVersion}` : ''}
+            </span>
+          </div>
+          <div className="console-summary-sub">
+            <span className={`dot ${rt.status}`} />
+            {running
+              ? rt.externalRunning
+                ? '外部启动'
+                : statusLabel(rt.status)
+              : statusLabel(rt.status)}
+            {running && rt.pid != null && <span>· PID {rt.pid}</span>}
+            {running && rt.port != null && <span>· 端口 {rt.port}</span>}
+            {!running && rt.status === 'crashed' && rt.exitCode != null && (
+              <span>· 退出码 {rt.exitCode}</span>
+            )}
+          </div>
+        </div>
+        <div className="console-summary-actions">
+          {running && (
+            <button className="btn" disabled={busy} onClick={() => void restart()}>
+              <Icon name="restart" size={13} />
+              重启
+            </button>
+          )}
+          <button
+            className={`btn ${running ? 'danger' : 'primary'}`}
+            disabled={busy}
+            onClick={() => void togglePower()}
+          >
+            <Icon name={running ? 'stop' : 'play'} size={running ? 11 : 13} />
+            {running ? '停止' : '启动'}
+          </button>
+        </div>
+      </div>
+
+      <div className="console-stats">
         {running ? (
           <>
-            <span className="stat-pill">
-              <span className={`dot ${rt.status}`} />
-              {statusLabel(rt.status)}
+            <span
+              className="stat-pill"
+              title="点击复制进程号"
+              style={{ cursor: 'pointer' }}
+              onClick={() => {
+                if (rt.pid == null) return
+                void navigator.clipboard.writeText(String(rt.pid))
+                toast(`已复制 PID ${rt.pid}`, 'success')
+              }}
+            >
+              <span className="stat-label">PID</span>
+              <b>{rt.pid ?? '—'}</b>
+            </span>
+            <span
+              className="stat-pill"
+              title="点击复制端口号"
+              style={{ cursor: 'pointer' }}
+              onClick={() => {
+                if (rt.port == null) return
+                void navigator.clipboard.writeText(String(rt.port))
+                toast(`已复制端口 ${rt.port}`, 'success')
+              }}
+            >
+              <span className="stat-label">端口</span>
+              <b>{rt.port ?? '—'}</b>
             </span>
             <span className="stat-pill">
-              <Icon name="clock" size={13} />
-              运行 <b>{formatDuration(uptime)}</b>
+              <span className="stat-label">内存</span>
+              <b>{stats && stats.mem > 0 ? formatBytes(stats.mem) : '—'}</b>
             </span>
-            {stats && stats.mem > 0 && (
-              <span className="stat-pill">
-                <Icon name="cpu" size={13} />
-                内存 <b>{formatBytes(stats.mem)}</b>
-              </span>
-            )}
             <span className="stat-pill">
-              <Icon name="users" size={13} />
-              在线 <b>{rt.onlineCount}</b>/{rt.maxPlayers}
+              <span className="stat-label">在线</span>
+              <b>{rt.onlineCount}</b>/{rt.maxPlayers}
             </span>
-            {rt.tps != null && (
-              <span className="stat-pill">
-                <Icon name="activity" size={13} />
-                TPS <b>{rt.tps.toFixed(1)}</b>
-              </span>
-            )}
-            {rt.port != null && (
-              <span
-                className="stat-pill"
-                title="点击复制端口号"
-                style={{ cursor: 'pointer' }}
-                onClick={() => {
-                  void navigator.clipboard.writeText(String(rt.port))
-                  toast(`已复制端口 ${rt.port}`, 'success')
-                }}
-              >
-                <Icon name="globe" size={13} />
-                端口 <b>{rt.port}</b>
-              </span>
-            )}
-            {rt.pid != null && (
-              <span
-                className="stat-pill"
-                title="点击复制进程号"
-                style={{ cursor: 'pointer' }}
-                onClick={() => {
-                  void navigator.clipboard.writeText(String(rt.pid))
-                  toast(`已复制 PID ${rt.pid}`, 'success')
-                }}
-              >
-                PID <b>{rt.pid}</b>
-              </span>
-            )}
+            <span className="stat-pill">
+              <span className="stat-label">TPS</span>
+              <b>{rt.tps != null ? rt.tps.toFixed(1) : '—'}</b>
+            </span>
+            <span className="stat-pill">
+              <span className="stat-label">运行</span>
+              <b>{formatDuration(uptime)}</b>
+            </span>
           </>
         ) : (
-          <span style={{ color: 'var(--text-faint)' }}>
+          <span className="stat-pill">
             {rt.status === 'crashed'
               ? `上次异常退出（退出码 ${rt.exitCode ?? '未知'}）`
               : '服务器未运行'}
           </span>
         )}
+        <span className="spacer" />
+        <span className="utf8-badge">UTF-8 中文日志</span>
+      </div>
 
-        <div className="toolbar-spacer" />
-
-        <button
-          className={`icon-btn ${showErrorsOnly ? 'active' : ''}`}
-          title="只看警告与错误"
-          onClick={() => setShowErrorsOnly((v) => !v)}
-        >
-          <Icon name="alert" size={15} />
-        </button>
-        <div className="panel-search" style={{ margin: 0, height: 28, width: 180 }}>
+      <div className="console-filter">
+        <div className="panel-search">
           <Icon name="search" size={13} />
           <input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="筛选日志"
+            placeholder="筛选关键字"
             spellCheck={false}
-            style={{ fontSize: 12.5 }}
+            style={{ fontSize: 12 }}
           />
         </div>
         <button
-          className="icon-btn"
-          title="滚动到底部"
-          style={{ color: autoScroll ? 'var(--accent)' : undefined }}
+          className={`filter-toggle ${showErrorsOnly ? 'on' : ''}`}
+          title="只看警告与错误"
+          onClick={() => setShowErrorsOnly((v) => !v)}
+        >
+          <Icon name="alert" size={12} />
+          只看错误
+        </button>
+        <button
+          className={`filter-toggle ${autoScroll ? 'on' : ''}`}
+          title="新日志自动滚动到底部"
           onClick={() => {
             setAutoScroll(true)
             const el = scrollRef.current
             if (el) el.scrollTop = el.scrollHeight
           }}
         >
-          <Icon name="chevron-down" size={16} />
+          <Icon name="chevron-down" size={13} />
+          自动贴底
         </button>
+        <span className="filter-spacer" />
+        <span className="filter-count">
+          <b>{visible.length}</b> 行 · 实时
+        </span>
         <button
           className="icon-btn"
           title="清空当前显示"
@@ -217,7 +280,7 @@ export function ConsoleView({ server }: { server: ServerView }): JSX.Element {
             useStore.setState((s) => ({ logs: { ...s.logs, [server.id]: [] } }))
           }}
         >
-          <Icon name="trash" size={15} />
+          <Icon name="trash" size={14} />
         </button>
       </div>
 
@@ -332,6 +395,7 @@ export function ConsoleView({ server }: { server: ServerView }): JSX.Element {
 
       <div className="composer">
         <div className={`composer-box ${!running ? 'disabled' : ''}`}>
+          <span className="composer-prompt">&gt;</span>
           <textarea
             ref={inputRef}
             className="composer-input"
@@ -348,25 +412,36 @@ export function ConsoleView({ server }: { server: ServerView }): JSX.Element {
               }
             }}
           />
-          <div className="composer-row">
-            <span className="composer-hint">
-              {running
-                ? '提示：list 看在线玩家，tps 看性能，save-all 立即存档'
-                : '先点右上角的「启动」按钮把服务器开起来'}
-            </span>
-            <button
-              className="send-btn"
-              disabled={!running || !input.trim()}
-              onClick={() => void send()}
-              title="发送指令（回车）"
-            >
-              <Icon name="send" size={15} strokeWidth={2.2} />
-            </button>
-          </div>
+          <span className="composer-enter">Enter</span>
+          <button
+            className="composer-send"
+            disabled={!running || !input.trim()}
+            onClick={() => void send()}
+            title="发送指令（回车）"
+          >
+            <Icon name="send" size={13} strokeWidth={2.2} />
+            发送
+          </button>
+        </div>
+        <div className="composer-hint-row">
+          <span>
+            {running
+              ? '提示：list 看在线玩家，tps 看性能，save-all 立即存档'
+              : '先点右上角的「启动」按钮把服务器开起来'}
+          </span>
         </div>
       </div>
     </div>
   )
+}
+
+const LEVEL_LABEL: Record<LogLine['level'], string> = {
+  info: 'INFO',
+  warn: 'WARN',
+  error: 'ERROR',
+  debug: 'DEBUG',
+  system: 'SYSTEM',
+  chat: 'CHAT'
 }
 
 function LogRow({ line, highlight }: { line: LogLine; highlight: string }): JSX.Element {
@@ -377,13 +452,17 @@ function LogRow({ line, highlight }: { line: LogLine; highlight: string }): JSX.
   ) : (
     line.text
   )
+  // 中文日志在视频里带一个 UTF-8 标记：GBK 回退成功时，这里能直观看到
+  const utf8 = /[㐀-鿿]/.test(line.text)
 
   return (
     <div className={`log-line log-${line.level}`}>
       <span className="log-time">{formatClock(line.t)}</span>
+      <span className="log-level">{LEVEL_LABEL[line.level]}</span>
       <span className="log-text">
         {highlight ? <Highlighted text={line.text} needle={highlight} /> : text}
       </span>
+      {utf8 && <span className="log-utf8">UTF-8</span>}
     </div>
   )
 }

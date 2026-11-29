@@ -1,11 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon, type IconName } from './Icon'
+import { TaskProgress } from './TaskProgress'
+import { useDownloadTask } from '../useDownloadTask'
 import { Field, MemoryRange, Modal, Switch } from './ui'
 import { useStore } from '../store'
 import { formatBytes, kindColor, kindLabel, serverInitials } from '../utils'
 import { javaHintText, proxyJavaHintText, proxyJavaMajor, requiredJavaMajor } from '../../../shared/javaHint'
 import { isProxyKind } from '../../../shared/types'
-import type { DetectedServer, NetworkPlan, ServerKind } from '../../../shared/types'
+import type {
+  DetectedServer,
+  DownloadProgress,
+  NetworkPlan,
+  ServerKind
+} from '../../../shared/types'
 
 type Mode = 'choose' | 'import' | 'network' | 'create' | 'create-proxy'
 
@@ -35,6 +42,8 @@ const PROXY_KINDS: { kind: ServerKind; icon: IconName; desc: string }[] = [
 
 export function AddServerDialog({ onClose }: { onClose: () => void }): JSX.Element {
   const [mode, setMode] = useState<Mode>('choose')
+  /** 下载/安装进行中时，标题跟着任务走，和进度页保持一致 */
+  const [installingTitle, setInstallingTitle] = useState('')
 
   const titles: Record<Mode, string> = {
     choose: '添加服务器',
@@ -45,7 +54,7 @@ export function AddServerDialog({ onClose }: { onClose: () => void }): JSX.Eleme
   }
 
   return (
-    <Modal title={titles[mode]} onClose={onClose} size="wide">
+    <Modal title={installingTitle || titles[mode]} onClose={onClose} size="wide">
       {mode === 'choose' && (
         <div className="choice-grid">
           <button className="choice" onClick={() => setMode('import')}>
@@ -105,10 +114,20 @@ export function AddServerDialog({ onClose }: { onClose: () => void }): JSX.Eleme
       {mode === 'import' && <ImportForm onBack={() => setMode('choose')} onClose={onClose} />}
       {mode === 'network' && <NetworkForm onBack={() => setMode('choose')} onClose={onClose} />}
       {mode === 'create' && (
-        <CreateForm group="server" onBack={() => setMode('choose')} onClose={onClose} />
+        <CreateForm
+          group="server"
+          onBack={() => setMode('choose')}
+          onClose={onClose}
+          onInstalling={(v) => setInstallingTitle(v ? '正在创建服务器' : '')}
+        />
       )}
       {mode === 'create-proxy' && (
-        <CreateForm group="proxy" onBack={() => setMode('choose')} onClose={onClose} />
+        <CreateForm
+          group="proxy"
+          onBack={() => setMode('choose')}
+          onClose={onClose}
+          onInstalling={(v) => setInstallingTitle(v ? '正在下载代理端' : '')}
+        />
       )}
     </Modal>
   )
@@ -680,11 +699,13 @@ function NetworkForm({ onBack, onClose }: { onBack: () => void; onClose: () => v
 function CreateForm({
   group,
   onBack,
-  onClose
+  onClose,
+  onInstalling
 }: {
   group: 'server' | 'proxy'
   onBack: () => void
   onClose: () => void
+  onInstalling: (installing: boolean) => void
 }): JSX.Element {
   const javaList = useStore((s) => s.javaList)
 
@@ -704,7 +725,6 @@ function CreateForm({
   const refresh = useStore((s) => s.refresh)
   const select = useStore((s) => s.select)
   const settings = useStore((s) => s.settings)
-  const downloads = useStore((s) => s.downloads)
   const pythonList = useStore((s) => s.pythonList)
   const refreshPython = useStore((s) => s.refreshPython)
   const servers = useStore((s) => s.servers)
@@ -725,15 +745,20 @@ function CreateForm({
   const [memory, setMemory] = useState({ min: 1024, max: 4096 })
   const [eula, setEula] = useState(true)
   const [onlineMode, setOnlineMode] = useState(true)
+  const [autoRestart, setAutoRestart] = useState(true)
   const [networkId, setNetworkId] = useState('')
   const [installing, setInstalling] = useState(false)
+  const [lastTask, setLastTask] = useState<DownloadProgress | null>(null)
 
   // MCDReforged：装核心是一回事，套不套这层包装层是另一回事
   const [wantMcdr, setWantMcdr] = useState(false)
   const [pythonPath, setPythonPath] = useState('')
   const [installingMcdr, setInstallingMcdr] = useState(false)
 
-  const task = Object.values(downloads)[0]
+  const task = useDownloadTask(installing, 'create-')
+  useEffect(() => {
+    if (task) setLastTask(task)
+  }, [task])
   const needsInstaller = INSTALLER_KINDS.includes(kind)
   const isProxy = isProxyKind(kind)
 
@@ -807,7 +832,9 @@ function CreateForm({
     !installing
 
   const submit = async (): Promise<void> => {
+    setLastTask(null)
     setInstalling(true)
+    onInstalling(true)
     const res = await window.api.servers.create({
       name: name.trim(),
       dir: parentDir,
@@ -824,7 +851,12 @@ function CreateForm({
       pythonPath: wantMcdr ? python?.path : undefined
     })
     setInstalling(false)
+    onInstalling(false)
     if (res.ok) {
+      // autoRestart 不在创建请求里，建完补一次配置；失败不影响创建结果
+      if (!isProxy) {
+        await window.api.servers.update(res.data!.id, { autoRestart })
+      }
       toast(`${res.data!.name} 创建完成`, 'success')
       await refresh()
       select(res.data!.id)
@@ -850,9 +882,61 @@ function CreateForm({
 
   const installPath = parentDir && name ? `${parentDir}\\${name.trim()}` : ''
 
+  const java = version ? javaCheck(version) : null
+  const targetFile = needsInstaller
+    ? `${kind}-installer-${version}.jar`
+    : `${kind}-${version}.jar`
+
+  if (installing) {
+    const live = task ?? lastTask
+    const stage = live?.stage ?? 'meta'
+    const step = stage === 'download' ? 1 : stage === 'extract' ? 2 : stage === 'done' ? 3 : 0
+    return (
+      <TaskProgress
+        percent={live?.percent ?? 0}
+        received={live?.received}
+        title={
+          <>
+            正在下载 <em>{kindLabel(kind)} {version}</em>
+          </>
+        }
+        subtitle={
+          needsInstaller
+            ? '官方安装器 · 自动拉取运行库'
+            : isProxy
+              ? '官方代理端 · 自动生成代理配置'
+              : `${kindLabel(kind)} 官方核心 · 自动生成启动配置`
+        }
+        steps={['准备安装', '下载核心', '写入配置', '完成']}
+        step={step}
+        metaLeft={
+          <>
+            {targetFile}
+            {live && live.total > 0
+              ? ` · ${formatBytes(live.received)} / ${formatBytes(live.total)}`
+              : ''}
+          </>
+        }
+        metaRight={live?.message || '准备下载…'}
+        file={{
+          name: installPath ? `${installPath}\\${targetFile}` : targetFile,
+          detail: '来自官方源 · 已生成 eula.txt / server.properties / 启动脚本',
+          tag: stage === 'done' ? '完成' : stage === 'extract' ? '写入中' : '下载中'
+        }}
+        note="任务进行中，请保持 CraftDesk 开启"
+        action={
+          <button className="btn primary" disabled>
+            <Icon name="download" size={14} />
+            正在下载安装…
+          </button>
+        }
+      />
+    )
+  }
+
   return (
-    <>
-      <div className="form-section">
+    <div className="create-form">
+      <section className="form-section">
         <h3>{proxyGroup ? '代理端类型' : '服务端类型'}</h3>
         <div className="kind-grid">
           {kindList.map((k) => (
@@ -869,171 +953,167 @@ function CreateForm({
         </div>
 
         {needsInstaller && (
-          <div className="hint" style={{ marginTop: 8 }}>
-            {kindLabel(kind)} 官方只提供安装器：CraftDesk 会下载官方安装器并运行它，
-            让它自己联网拉齐运行库（第一次要下一两百 MB，进度会在下面实时显示）。
-            装完没有可 -jar 的核心，用的是安装器生成的参数文件。
+          <div className="hint" style={{ marginTop: 10 }}>
+            {kindLabel(kind)} 官方只提供安装器：下载并运行官方安装器，让它自己联网拉齐运行库。
+            第一次要下一两百 MB，进度会实时显示。
           </div>
         )}
+      </section>
 
-        {proxyGroup && (
-          <div className="hint" style={{ marginTop: 8, lineHeight: 1.9 }}>
-            <b style={{ color: 'var(--text-dim)' }}>代理端不是服务端</b>：它不加载世界、不给玩家算方块，
-            只负责「玩家连这里 → 转发到后端服务器」，用来把好几台服拼成一个入口。
-            <br />
-            它没有 EULA，也不用 server.properties —— 端口和后端写在它自己的
-            velocity.toml 里，装完 CraftDesk 会按你下面填的端口先生成一份
-            （Velocity 用的是核心里自带的官方模板）。
-            <br />
-            装好之后可以在「跨服配置」里加后端、在「网络拓扑」里看整张图；
-            CraftDesk 会检查每个后端有没有真的接上代理端。
-          </div>
-        )}
-      </div>
-
-      <div className="form-section">
-        <h3>基本信息</h3>
-        <Field label={isProxy ? `${kindLabel(kind)} 版本` : 'Minecraft 版本'}>
-          {loadingVersions ? (
-            <span className="hint">正在获取版本列表…</span>
-          ) : (
-            <select className="select" value={version} onChange={(e) => pickVersion(e.target.value)}>
-              {versions.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.id}
-                  {v.latestBuild ? ` · ${kindLabel(kind)} ${v.latestBuild}` : ''}
-                </option>
-              ))}
-              {versions.length === 0 && <option value="">没有可用版本</option>}
-            </select>
-          )}
-        </Field>
-
-        {needsInstaller && (
-          <Field
-            label={`${kindLabel(kind)} 构建号`}
-            hint={kind === 'forge' ? '默认是官方推荐版' : '默认是最新稳定版'}
-          >
+      <section className="form-section">
+        <div className="create-row">
+          <Field label={isProxy ? `${kindLabel(kind)} 版本` : 'Minecraft 版本'}>
+            {loadingVersions ? (
+              <span className="hint">正在获取版本列表…</span>
+            ) : (
+              <select className="select" value={version} onChange={(e) => pickVersion(e.target.value)}>
+                {versions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.id}
+                    {v.latestBuild ? ` · ${kindLabel(kind)} ${v.latestBuild}` : ''}
+                  </option>
+                ))}
+                {versions.length === 0 && <option value="">没有可用版本</option>}
+              </select>
+            )}
+          </Field>
+          <Field label="服务器名称" hint="同时作为文件夹名">
             <input
               className="input"
-              value={build}
-              spellCheck={false}
-              placeholder={kind === 'forge' ? '例如 47.2.0' : '例如 21.1.209'}
-              onChange={(e) => setBuild(e.target.value)}
+              value={name}
+              placeholder="例如：生存服"
+              onChange={(e) => setName(e.target.value)}
             />
           </Field>
-        )}
-        {version && (
-          <div
-            className="hint"
-            style={{ marginBottom: 8, color: javaCheck(version).best ? undefined : 'var(--warn)' }}
-          >
-            {isProxy ? proxyJavaHintText(kind, version) : javaHintText(version)}
-            {(() => {
-              const c = javaCheck(version)
-              if (c.best) return `　已找到 Java ${c.best}，会自动用它启动。`
-              return `　注意：没有找到 Java ${c.need} 及以上，这个服务端装好后起不来。`
-            })()}
-          </div>
-        )}
+        </div>
 
-        <Field label="服务器名称" hint="同时作为文件夹名">
-          <input
-            className="input"
-            value={name}
-            placeholder="例如：生存服"
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
-
-        <Field label="安装位置">
-          <input
-            className="input"
-            value={parentDir}
-            readOnly
-            placeholder="选择一个文件夹"
-            style={{ color: parentDir ? 'var(--text)' : 'var(--text-faint)' }}
-          />
-          <button className="btn sm" onClick={() => void pickDir()}>
-            浏览
-          </button>
-        </Field>
-
-        {installPath && (
-          <div className="hint" style={{ marginBottom: 8 }}>
-            将安装到：<code>{installPath}</code>
-          </div>
-        )}
-      </div>
-
-      <div className="form-section">
-        <h3>{isProxy ? '初始配置（写进代理端自己的配置）' : '初始配置'}</h3>
-        <Field label={isProxy ? '监听端口' : '服务器端口'} hint={isProxy ? '玩家连这个端口' : undefined}>
-          <input
-            className="input"
-            type="number"
-            min={1}
-            max={65535}
-            value={port}
-            onChange={(e) => setPort(Number(e.target.value))}
-          />
-        </Field>
-        <Field label="服务器描述（MOTD）">
-          <input className="input" value={motd} onChange={(e) => setMotd(e.target.value)} />
-        </Field>
-        <Field label="内存分配" hint="滑条调个大概，也可以在右侧直接输入 MB">
-          <MemoryRange
-            min={memory.min}
-            max={memory.max}
-            onChange={(v) => setMemory(v)}
-          />
-        </Field>
-        {isProxy ? (
-          <>
+        {needsInstaller && (
+          <div style={{ marginTop: 12 }}>
             <Field
-              label="正版验证"
-              hint="接入离线后端时会自动关闭；正版玩家多的话可以先开着"
+              label={`${kindLabel(kind)} 构建号`}
+              hint={kind === 'forge' ? '默认是官方推荐版' : '默认是最新稳定版'}
             >
-              <Switch checked={onlineMode} onChange={setOnlineMode} />
+              <input
+                className="input"
+                value={build}
+                spellCheck={false}
+                placeholder={kind === 'forge' ? '例如 47.2.0' : '例如 21.1.209'}
+                onChange={(e) => setBuild(e.target.value)}
+              />
             </Field>
-            <div className="hint" style={{ lineHeight: 1.8 }}>
-              代理端不需要同意 EULA（那是 Mojang 对「服务端」的要求），
-              所以这里不会有那一步；它也不会生成 world、logs 之类的东西。
-            </div>
-          </>
-        ) : (
-          <>
-            <Field label="自动同意 EULA" hint="不勾选的话首次启动需要手动同意">
-              <Switch checked={eula} onChange={setEula} />
-            </Field>
-            {networkChoices.length > 0 && (
-              <Field
-                label="加入跨服网络"
-                hint="创建完成后自动配置转发；之后也能在总览页修改"
-              >
-                <select
-                  className="select"
-                  value={networkId}
-                  onChange={(e) => setNetworkId(e.target.value)}
-                >
-                  <option value="">暂不加入</option>
-                  {networkChoices.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} · {kindLabel(p.kind)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-          </>
+          </div>
         )}
-      </div>
 
-      <div className="form-section">
-        <h3>外置辅助端</h3>
+        {version && java && (
+          <div
+            className={`java-ready ${java.best ? '' : 'warn'}`}
+            style={{ marginTop: 12 }}
+          >
+            <Icon name={java.best ? 'check' : 'alert'} size={14} />
+            <span>
+              {isProxy ? proxyJavaHintText(kind, version) : javaHintText(version)}
+              {java.best
+                ? `　已找到 Java ${java.best}，会自动用它启动。`
+                : `　注意：没有找到 Java ${java.need} 及以上，这个服务端装好后起不来。`}
+            </span>
+          </div>
+        )}
+
+        <div style={{ marginTop: 12 }}>
+          <Field label="安装位置">
+            <input
+              className="input"
+              value={parentDir}
+              readOnly
+              placeholder="选择一个文件夹"
+              style={{ color: parentDir ? 'var(--text)' : 'var(--text-faint)' }}
+            />
+            <button className="btn sm" onClick={() => void pickDir()}>
+              浏览
+            </button>
+          </Field>
+          {installPath && (
+            <div className="install-path-line">
+              <Icon name="folder" size={13} />
+              <code>{installPath}</code>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="form-section">
+        <h3>运行配置</h3>
+        <div className="run-grid">
+          <div className="panel-box">
+            <div className="panel-box-title">
+              <span>内存分配</span>
+              <b>
+                {memory.min} ~ {memory.max} MB
+              </b>
+            </div>
+            <MemoryRange min={memory.min} max={memory.max} onChange={(v) => setMemory(v)} />
+          </div>
+
+          <div className="panel-box">
+            <div className="panel-box-title">
+              <span>启动选项</span>
+            </div>
+            <div className="toggle-stack">
+              {isProxy ? (
+                <div className="toggle-row">
+                  <div className="toggle-row-text">
+                    <b>正版验证</b>
+                    <span>接入离线后端时会自动关闭</span>
+                  </div>
+                  <Switch checked={onlineMode} onChange={setOnlineMode} />
+                </div>
+              ) : (
+                <>
+                  <div className="toggle-row">
+                    <div className="toggle-row-text">
+                      <b>异常退出自动重启</b>
+                      <span>崩溃后自动把服务器拉起来</span>
+                    </div>
+                    <Switch checked={autoRestart} onChange={setAutoRestart} />
+                  </div>
+                  <div className="toggle-row">
+                    <div className="toggle-row-text">
+                      <b>自动同意 EULA</b>
+                      <span>不勾选的话首次启动需要手动同意</span>
+                    </div>
+                    <Switch checked={eula} onChange={setEula} />
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="form-section">
+        <h3>端口与描述</h3>
+        <div className="create-row">
+          <Field label={isProxy ? '监听端口' : '服务器端口'} hint={isProxy ? '玩家连这个端口' : undefined}>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={65535}
+              value={port}
+              onChange={(e) => setPort(Number(e.target.value))}
+            />
+          </Field>
+          <Field label="服务器描述（MOTD）">
+            <input className="input" value={motd} onChange={(e) => setMotd(e.target.value)} />
+          </Field>
+        </div>
+      </section>
+
+      <section className="form-section">
+        <h3>外置辅助端与网络</h3>
         <Field
           label="用 MCDReforged 托管"
-          hint="MCDR 是跑在服务端外面的一层，用 Python 插件扩展功能（玩家管理、指令、定时任务等）"
+          hint="用 Python 插件扩展功能（玩家管理、指令、定时任务等）"
         >
           <Switch checked={wantMcdr} onChange={setWantMcdr} />
         </Field>
@@ -1091,32 +1171,38 @@ function CreateForm({
 
             {mcdrOk && (
               <div className="hint" style={{ marginBottom: 8 }}>
-                核心会装进 <code>server/</code> 子目录，MCDR 的配置（config.yml）和插件目录留在服务器根目录，
-                CraftDesk 会按类型自动选好 handler（{
-                  isProxy
-                    ? `${kind}_handler`
-                    : kind === 'forge' || kind === 'neoforge'
-                      ? 'forge_handler'
-                      : kind === 'paper' || kind === 'purpur'
-                        ? 'bukkit14_handler'
-                        : 'vanilla_handler'
-                }）。
+                核心会装进 <code>server/</code> 子目录，MCDR 的配置与插件目录留在服务器根目录。
                 内存写在 MCDR 的 config.yml 里，改完记得重新生成。
               </div>
             )}
           </>
         )}
-      </div>
 
-      {task && (
-        <div style={{ marginBottom: 16 }}>
-          <div className="progress">
-            <div style={{ width: `${task.percent}%` }} />
-          </div>
-          <div className="hint" style={{ marginTop: 8 }}>
-            {task.message}
-            {task.total > 0 && ` · ${formatBytes(task.received)} / ${formatBytes(task.total)}`}
-          </div>
+        {!isProxy && networkChoices.length > 0 && (
+          <Field
+            label="加入跨服网络"
+            hint="创建完成后自动配置转发；之后也能在总览页修改"
+          >
+            <select
+              className="select"
+              value={networkId}
+              onChange={(e) => setNetworkId(e.target.value)}
+            >
+              <option value="">暂不加入</option>
+              {networkChoices.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} · {kindLabel(p.kind)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+      </section>
+
+      {isProxy && (
+        <div className="hint" style={{ lineHeight: 1.8, marginTop: -4 }}>
+          代理端不加载世界、也不生成 world 或 logs：它只负责把玩家转发到后端服务器。
+          装好后可以在「跨服配置」里加后端、在「网络拓扑」里看整张图。
         </div>
       )}
 
@@ -1125,16 +1211,15 @@ function CreateForm({
           <Icon name="chevron-left" size={14} />
           返回
         </button>
+        <span className="create-foot-note">
+          下载完成后会直接出现在服务器列表，可立即启动
+        </span>
         <div className="spacer" />
         <button className="btn primary" disabled={!canSubmit} onClick={() => void submit()}>
           <Icon name="download" size={15} />
-          {installing
-            ? needsInstaller
-              ? '安装中（要等一会儿）…'
-              : '正在下载安装…'
-            : '下载并创建'}
+          下载并创建
         </button>
       </div>
-    </>
+    </div>
   )
 }

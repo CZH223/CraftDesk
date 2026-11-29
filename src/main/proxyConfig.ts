@@ -1,5 +1,5 @@
-import type { ServerConfig, VelocityFile, VelocityUpdate } from '../shared/types'
-import { readVelocityFile, writeVelocityFile, writeVelocityServers } from './velocity'
+import type { ProxyForcedHost, ServerConfig, VelocityFile, VelocityUpdate } from '../shared/types'
+import { readVelocityFile, writeVelocityFile, writeVelocityForcedHosts, writeVelocityServers } from './velocity'
 import { readBungeeFile, writeBungeeFields, writeBungeeServers, type BungeeUpdate } from './bungee'
 
 /**
@@ -51,4 +51,12 @@ export async function writeProxyServers(
     return
   }
   await writeBungeeServers(cfg.dir, servers, tryList)
+}
+
+export async function writeProxyForcedHosts(
+  cfg: ServerConfig,
+  hosts: ProxyForcedHost[]
+): Promise<void> {
+  if (cfg.kind !== 'velocity') throw new Error('强制主机名目前只支持 Velocity')
+  await writeVelocityForcedHosts(cfg.dir, hosts)
 }

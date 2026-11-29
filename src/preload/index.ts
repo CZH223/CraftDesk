@@ -41,7 +41,6 @@ import type {
   MapExportEstimate,
   MapExportProgress,
   MapExportResult,
-  MapOverview,
   MapPlayerPosition,
   MapTileResult,
   PlayerProfile,
@@ -49,6 +48,7 @@ import type {
   Topology,
   VelocityFile,
   WorldMapInfo,
+  ProxyForcedHost,
   VelocityUpdate
 } from '../shared/types'
 
@@ -135,6 +135,17 @@ const api = {
     /** 插件 / 模组数量：决定右侧栏显示哪几个分栏 */
     counts: (id: string): Promise<IpcResult<PluginCounts>> =>
       ipcRenderer.invoke('plugins:counts', id),
+    /** 读服务器根目录的 server-icon.png（没有则为 null） */
+    minecraftIcon: (
+      id: string
+    ): Promise<IpcResult<{ dataUrl: string; bytes: number } | null>> =>
+      ipcRenderer.invoke('server:minecraftIcon', id),
+    /** 选一张 PNG，统一缩放成 64×64 并写成服务端根目录的 server-icon.png */
+    setMinecraftIcon: (
+      id: string,
+      path: string
+    ): Promise<IpcResult<{ path: string; dir: string }>> =>
+      ipcRenderer.invoke('server:setMinecraftIcon', id, path),
     create: (req: CreateServerRequest): Promise<IpcResult<ServerView>> =>
       ipcRenderer.invoke('server:create', req)
   },
@@ -284,7 +295,7 @@ const api = {
   /** 世界地图：区块地表的俯视图，按 region 分块渲染 */
   map: {
     info: (id: string): Promise<IpcResult<WorldMapInfo>> => ipcRenderer.invoke('map:info', id),
-    /** step：每个像素代表多少方块（1–4），缩小时降低渲染分辨率 */
+    /** step：每个像素代表多少方块（1–64，2 的幂），缩小时降低渲染分辨率 */
     tile: (
       id: string,
       dim: string,
@@ -293,9 +304,7 @@ const api = {
       step?: number
     ): Promise<IpcResult<MapTileResult>> =>
       ipcRenderer.invoke('map:tile', id, dim, rx, rz, step),
-    /** 缩到最小时的一像素一 region 总览 */
-    overview: (id: string, dim: string): Promise<IpcResult<MapOverview>> =>
-      ipcRenderer.invoke('map:overview', id, dim),
+    /** 鼠标位置的地表高度（读已缓存的 region 高度图） */
     height: (id: string, dim: string, x: number, z: number): Promise<IpcResult<number | null>> =>
       ipcRenderer.invoke('map:height', id, dim, x, z),
     /** 在线玩家位置（仅 CraftDesk 启动的服务端可读） */
@@ -307,22 +316,27 @@ const api = {
     ): Promise<IpcResult<{ port: number; generatedPassword: boolean }>> =>
       ipcRenderer.invoke('map:enableRcon', id),
     clear: (id: string): Promise<IpcResult<boolean>> => ipcRenderer.invoke('map:clear', id),
-    /** 导出地图：all = 一张全图，components = 按连通块分别导出；maxPx = 长边像素 */
+    /** 导出地图：all = 一张全图，components = 按连通块分别导出；step = 每像素代表 N×N 格 */
     exportMap: (
       id: string,
       dim: string,
       mode: 'all' | 'components',
-      maxPx?: number
+      step?: number
     ): Promise<IpcResult<MapExportResult>> =>
-      ipcRenderer.invoke('map:export', id, dim, mode, maxPx),
+      ipcRenderer.invoke('map:export', id, dim, mode, step),
     /** 导出前的输出尺寸 / 文件大小预估 */
     exportEstimate: (
       id: string,
       dim: string,
       mode: 'all' | 'components',
-      maxPx?: number
+      step?: number
     ): Promise<IpcResult<MapExportEstimate>> =>
-      ipcRenderer.invoke('map:exportEstimate', id, dim, mode, maxPx),
+      ipcRenderer.invoke('map:exportEstimate', id, dim, mode, step),
+    /** 暂停 / 恢复 / 取消正在进行的导出 */
+    exportControl: (
+      action: 'pause' | 'resume' | 'cancel'
+    ): Promise<IpcResult<boolean>> =>
+      ipcRenderer.invoke('map:exportControl', action),
     /** 导出进度（地图弹窗订阅） */
     onExportProgress: (cb: (p: MapExportProgress) => void): (() => void) =>
       on('map:export-progress', (...a) => cb(a[0] as MapExportProgress))
@@ -399,6 +413,11 @@ const api = {
       tryList: string[]
     ): Promise<IpcResult<boolean>> =>
       ipcRenderer.invoke('proxy:writeServers', id, servers, tryList),
+    writeForcedHosts: (
+      id: string,
+      hosts: ProxyForcedHost[]
+    ): Promise<IpcResult<boolean>> =>
+      ipcRenderer.invoke('proxy:writeForcedHosts', id, hosts),
     checkBackends: (id: string): Promise<IpcResult<BackendCheck[]>> =>
       ipcRenderer.invoke('proxy:checkBackends', id)
   },
@@ -444,7 +463,7 @@ const api = {
       srcPath: string
     ): Promise<IpcResult<{ name: string; bytes: number }>> =>
       ipcRenderer.invoke('app:importIcon', serverId, srcPath),
-    pickFile: (title?: string, kind?: 'image'): Promise<IpcResult<string>> =>
+    pickFile: (title?: string, kind?: 'image' | 'png'): Promise<IpcResult<string>> =>
       ipcRenderer.invoke('app:pickFile', title, kind),
     openExternal: (url: string): Promise<IpcResult<boolean>> =>
       ipcRenderer.invoke('app:openExternal', url),

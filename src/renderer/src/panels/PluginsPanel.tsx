@@ -80,6 +80,10 @@ export function PluginsPanel({
   const [flash, setFlash] = useState<string | null>(null)
   /** 只看有问题的（缺前置 / 前置被禁用 / 文件损坏） */
   const [onlyProblems, setOnlyProblems] = useState(false)
+  /** 本次打开期间被用户忽略的提示 */
+  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set())
+  const ignore = (key: string): void =>
+    setDismissed((prev) => new Set(prev).add(key))
   /** 按生效侧过滤：只看纯客户端的，用来找多余模组 */
   const [sideFilter, setSideFilter] = useState<'all' | 'client' | 'server'>('all')
   /** 关系详情里「被依赖」列表是否全部展开 */
@@ -110,6 +114,7 @@ export function PluginsPanel({
   useEffect(() => {
     setLoading(true)
     setFilter('all')
+    setDismissed(new Set())
     void load()
   }, [load])
 
@@ -382,7 +387,7 @@ export function PluginsPanel({
         依赖问题单独列一条：缺前置是「服务器起不来」最常见的原因，
         藏在几百个模组里没人找得到，所以放在最上面，点一下只看有问题的。
       */}
-      {!loading && (problems.missing.length > 0 || problems.broken.length > 0) && (
+      {!loading && !dismissed.has('deps') && (problems.missing.length > 0 || problems.broken.length > 0) && (
         <div className="issue-bar error" style={{ marginBottom: 8 }}>
           <Icon name="alert" size={15} />
           <span className="issue-text">
@@ -404,10 +409,18 @@ export function PluginsPanel({
           <button className="btn sm" onClick={() => setOnlyProblems((v) => !v)}>
             {onlyProblems ? '看全部' : '只看有问题的'}
           </button>
+          <button
+            className="btn sm ghost"
+            title="忽略这条提示"
+            aria-label="忽略前置缺失提示"
+            onClick={() => ignore('deps')}
+          >
+            <Icon name="x" size={13} />
+          </button>
         </div>
       )}
 
-      {!loading && problems.missing.length === 0 && problems.broken.length === 0 && problems.disabled.length > 0 && (
+      {!loading && !dismissed.has('disabled') && problems.missing.length === 0 && problems.broken.length === 0 && problems.disabled.length > 0 && (
         <div className="issue-bar" style={{ marginBottom: 8 }}>
           <Icon name="alert" size={15} />
           <span className="issue-text">
@@ -417,6 +430,14 @@ export function PluginsPanel({
           <button className="btn sm" onClick={() => setOnlyProblems((v) => !v)}>
             {onlyProblems ? '看全部' : '只看有问题的'}
           </button>
+          <button
+            className="btn sm ghost"
+            title="忽略这条提示"
+            aria-label="忽略前置被禁用提示"
+            onClick={() => ignore('disabled')}
+          >
+            <Icon name="x" size={13} />
+          </button>
         </div>
       )}
 
@@ -424,7 +445,7 @@ export function PluginsPanel({
         纯客户端模组在服务端不起作用。不说清楚的话，用户看到「59 个」会直接删 ——
         而那些要把 mods 同步给客户端的服，它们是有意留着的。
       */}
-      {!loading && sideCounts.client > 0 && (
+      {!loading && !dismissed.has('client') && sideCounts.client > 0 && (
         <div className="issue-bar" style={{ marginBottom: 8 }}>
           <Icon name="alert" size={15} />
           <span className="issue-text">
@@ -439,6 +460,14 @@ export function PluginsPanel({
             onClick={() => setSideFilter((v) => (v === 'client' ? 'all' : 'client'))}
           >
             {sideFilter === 'client' ? '看全部' : '只看这些'}
+          </button>
+          <button
+            className="btn sm ghost"
+            title="忽略这条提示"
+            aria-label="忽略客户端模组提示"
+            onClick={() => ignore('client')}
+          >
+            <Icon name="x" size={13} />
           </button>
         </div>
       )}
@@ -670,13 +699,17 @@ export function PluginsPanel({
               <span
                 className="server-icon"
                 style={{
-                  background: p.enabled ? meta.color : '#3f3f46',
+                  background: p.icon ? 'transparent' : p.enabled ? meta.color : '#3f3f46',
                   width: 30,
                   height: 30
                 }}
                 title={meta.label}
               >
-                <Icon name={meta.icon} size={15} strokeWidth={2} />
+                {p.icon ? (
+                  <img className="ext-icon-img" src={p.icon} alt="" loading="lazy" />
+                ) : (
+                  <Icon name={meta.icon} size={15} strokeWidth={2} />
+                )}
               </span>
               <div className="row-main">
                 {/* 类型由图标颜色 + 筛选标签表达，这里不再重复贴一个标签占位置 */}

@@ -23,6 +23,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   maxLogLines: 4000,
   curseforgeApiKey: '',
   theme: 'dark',
+  accentColor: '#3ddc73',
+  themeTransitionMs: 200,
   sideWidth: 300,
   panelWidth: 360,
   backgroundImage: '',

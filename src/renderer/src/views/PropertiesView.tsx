@@ -4,6 +4,7 @@ import { Field, MemoryRange, Switch, Spinner } from '../components/ui'
 import { DeleteServerDialog } from '../components/DeleteServerDialog'
 import { ServerAvatar } from '../components/ServerAvatar'
 import { ServerIconDialog } from '../components/ServerIconDialog'
+import { ServerListIconDialog } from '../components/ServerListIconDialog'
 import { ProxyView } from './ProxyView'
 import { useStore } from '../store'
 import { kindLabel } from '../utils'
@@ -25,6 +26,7 @@ export function PropertiesView({ server }: { server: ServerView }): JSX.Element 
   const [tab, setTab] = useState<Tab>('launch')
   const [layout, setLayout] = useState<ServerLayoutInfo | null>(null)
   const [tabPicked, setTabPicked] = useState(false)
+  const [serverListIconOpen, setServerListIconOpen] = useState(false)
 
   // 布局解析的结果两个子页都要用，提到这一层取一次
   useEffect(() => {
@@ -57,6 +59,13 @@ export function PropertiesView({ server }: { server: ServerView }): JSX.Element 
             {isProxy ? proxyFile || 'velocity.toml' : 'server.properties'}
           </button>
         </div>
+        <div className="spacer" />
+        {!isProxy && (
+          <button className="btn sm" onClick={() => setServerListIconOpen(true)}>
+            <Icon name="image" size={14} />
+            Minecraft 服务器图标
+          </button>
+        )}
       </div>
 
       <div className="dash" style={{ padding: 0 }}>
@@ -68,6 +77,9 @@ export function PropertiesView({ server }: { server: ServerView }): JSX.Element 
           <PropsForm server={server} />
         )}
       </div>
+      {serverListIconOpen && (
+        <ServerListIconDialog server={server} onClose={() => setServerListIconOpen(false)} />
+      )}
     </div>
   )
 }
@@ -225,7 +237,7 @@ function LaunchForm({
           <div className="detect-name">
             {server.name}
             <button className="link-btn" onClick={() => setIconOpen(true)}>
-              换图标
+              换 CraftDesk 图标
             </button>
           </div>
           <div className="detect-path">{server.dir}</div>

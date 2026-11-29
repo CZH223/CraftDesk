@@ -76,14 +76,11 @@ export function ServerIconDialog({
     toast('图标已更新', 'success')
   }
 
-  // 预览用的 server：把当前正在编辑的内容合进去，点一下就变
-  const preview = { ...server, icon: server.icon }
-
   return (
     <Modal title="服务器图标" onClose={onClose} size="slim">
       <div className="icon-picker">
         <div className="icon-preview">
-          <ServerAvatar server={preview} size={64} />
+          <ServerAvatar server={server} size={64} />
           <div>
             <div className="icon-preview-name">{server.name}</div>
             <div className="hint">

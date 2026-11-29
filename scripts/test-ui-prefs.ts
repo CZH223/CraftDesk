@@ -12,11 +12,17 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
+  DEFAULT_ACCENT,
+  DEFAULT_THEME_TRANSITION,
   DEFAULT_UI,
   MIN_MAIN_W,
   RAIL_W,
+  THEME_PRESETS,
   WIDTH_LIMITS,
+  accentInk,
+  clampAccent,
   clampOpacity,
+  clampThemeTransition,
   clampWidth,
   fitWidths,
   uiStyle
@@ -44,6 +50,8 @@ function settings(patch: Partial<AppSettings> = {}): AppSettings {
     maxLogLines: 4000,
     curseforgeApiKey: '',
     theme: 'dark',
+    accentColor: '#3ddc73',
+    themeTransitionMs: DEFAULT_THEME_TRANSITION,
     ...DEFAULT_UI,
     ...patch
   }
@@ -83,6 +91,26 @@ check('两个宽度变量都给了 px 值', plain.vars['--side-w'] === '300px' &
   `${plain.vars['--side-w']} / ${plain.vars['--panel-w']}`)
 check('没背景图时不加 has-bg', plain.hasBackground === false && plain.background === null)
 check('设置整个为 null 也不炸', uiStyle(null, null).vars['--side-w'] === '300px')
+
+console.log('\n主题与强调色：')
+check('默认强调色', clampAccent('') === DEFAULT_ACCENT && clampAccent(undefined) === DEFAULT_ACCENT)
+check('简写颜色展开', clampAccent('#3c7') === '#33cc77')
+check('非法值回退默认', clampAccent('red; background:url(x)') === DEFAULT_ACCENT)
+check(
+  '亮色主题写入变量',
+  uiStyle(settings({ theme: 'light', accentColor: '#38bdf8' }), null).vars['--accent'] ===
+    '#38bdf8' && uiStyle(settings({ theme: 'light' }), null).theme === 'light'
+)
+check('深色文字用于亮强调色', accentInk('#fde047') === '#0b130d')
+check('深色文字用于中亮紫', accentInk('#a78bfa') === '#0b130d')
+check('浅色文字用于深强调色', accentInk('#1d4ed8') === '#ffffff')
+check('内置主题都合法', THEME_PRESETS.every((t) => clampAccent(t.accent) === t.accent && (t.mode === 'dark' || t.mode === 'light')))
+check('过渡时长默认 200ms', clampThemeTransition(undefined) === DEFAULT_THEME_TRANSITION)
+check('过渡时长夹在 0–1000ms', clampThemeTransition(-20) === 0 && clampThemeTransition(5000) === 1000)
+check(
+  '样式写入过渡变量',
+  uiStyle(settings({ themeTransitionMs: 350 }), null).vars['--theme-transition'] === '350ms'
+)
 
 const withPath = uiStyle(settings({ backgroundImage: 'C:\\pics\\a.png' }), null)
 check(
